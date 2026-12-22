@@ -54,6 +54,56 @@ def _official_later_year(year):
     return _db_calendar(year) if year > calendar_year else None
 
 
+# 年度開休市日曆是事前公告，不含颱風等臨時休市；官方每月實際成交日收據（台股日線.reconcile_sessions
+# 寫入 session_months）才是事後證據。收據已涵蓋卻未列入的表定交易日視為休市，
+# 否則該日會被當成缺漏交易日，使所有個股的連續歷史與前瞻成熟度永久中斷。
+ACTUAL_SESSION_SOURCE = 'TWSE 實際成交日收據（市場資料庫 session_months，自動更新）'
+
+
+def _session_month_receipts(connection, first_month, last_month):
+    """讀取並驗證官方實際成交日月份收據；回傳 {月份: (已核對到的日期, 實際成交日集合)}。"""
+    months = {}
+    for month, through, days in connection.execute(
+            'SELECT month,observed_through,dates FROM session_months WHERE month BETWEEN ? AND ?',
+            (first_month, last_month)):
+        days = json.loads(days)
+        if not isinstance(days, list) or not str(through).startswith(month) or any(
+                date.fromisoformat(day).isoformat()[:7] != month or day > through for day in days):
+            raise ValueError('實際交易月份收據的日期無效')
+        months[month] = (through, set(days))
+    return months
+
+
+def _actual_session_months():
+    """已核對年度起的實際成交日收據；沒有資料庫、沒有收據或內容無效時回 None。與年度日曆共用一小時快取。"""
+    now = _time.monotonic()
+    hit = _db_calendar_cache.get('session_months')
+    if hit and hit[0] > now:
+        return hit[1]
+    value = None
+    try:
+        import datastore
+        if Path(datastore.DB_PATH).is_file():
+            with datastore.read_snapshot() as conn:
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_months'").fetchone():
+                    value = _session_month_receipts(conn, references()['calendar']['year'] + '-01', '9999-12')
+    except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
+        from log_once import log_once
+        log_once('tw-actual-sessions-db', '資料庫實際成交日收據無法讀取，臨時休市維持表定判斷：' + str(exc))
+        value = None
+    _db_calendar_cache['session_months'] = (now + _DB_CALENDAR_TTL_SECONDS, value)
+    return value
+
+
+def _scheduled(day, source):
+    """表定交易日；官方收據已涵蓋當日卻未列為實際成交日時，改判臨時休市。"""
+    key = day.isoformat()
+    receipt = (_actual_session_months() or {}).get(key[:7])
+    if receipt and key <= receipt[0] and key not in receipt[1]:
+        return {'status': 'closed', 'reason': '官方實際成交日未列當日（臨時休市）', 'source': ACTUAL_SESSION_SOURCE}
+    return {'status': 'scheduled', 'reason': '表定交易日；仍以當日日線確認是否實際交易', 'source': source}
+
+
 def calendar_covers(year):
     """該年度是否有官方日曆（JSON 已核對年度，或之後年度的資料庫官方日曆）。"""
     return str(year) == references()['calendar']['year'] or _official_later_year(int(year)) is not None
@@ -69,7 +119,7 @@ def session(day):
             return {'status': 'closed', 'reason': '官方公告休市（TWSE 開休市日曆）', 'source': DB_CALENDAR_SOURCE}
         if day.weekday() >= 5 and day not in opened:
             return {'status': 'closed', 'reason': '週末休市', 'source': DB_CALENDAR_SOURCE}
-        return {'status': 'scheduled', 'reason': '表定交易日；仍以當日日線確認是否實際交易', 'source': DB_CALENDAR_SOURCE}
+        return _scheduled(day, DB_CALENDAR_SOURCE)
     holiday = calendar['closed'].get(day.isoformat())
     if holiday:
         source = calendar.get('closedSources', {}).get(day.isoformat(), calendar['source'])
@@ -77,7 +127,7 @@ def session(day):
     if day.weekday() >= 5:
         return {'status': 'closed', 'reason': '週末休市', 'source': calendar['source']}
     if str(day.year) == calendar['year']:
-        return {'status': 'scheduled', 'reason': '表定交易日；仍以當日日線確認是否實際交易', 'source': calendar['source']}
+        return _scheduled(day, calendar['source'])
     return {'status': 'unknown', 'reason': '尚無該年度官方日曆，不以平日推定已交易', 'source': None}
 
 
@@ -216,11 +266,7 @@ def verified_sessions(start, end, *, connection=None, allow_partial=False):
                 raise ValueError('年度日曆日期或開休市內容矛盾')
             calendars[year] = (set(closed), set(opened))
     if 'session_months' in tables:
-        for month, through, days in connection.execute('SELECT month,observed_through,dates FROM session_months WHERE month BETWEEN ? AND ?', (begin.isoformat()[:7], stop.isoformat()[:7])):
-            days = json.loads(days)
-            if not isinstance(days, list) or not str(through).startswith(month) or any(date.fromisoformat(day).isoformat()[:7] != month or day > through for day in days):
-                raise ValueError('實際交易月份收據的日期無效')
-            months[month] = (through, set(days))
+        months = _session_month_receipts(connection, begin.isoformat()[:7], stop.isoformat()[:7])
     result, cursor = [], begin
     while cursor <= stop:
         day = cursor.isoformat()
