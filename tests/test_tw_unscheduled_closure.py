@@ -114,6 +114,24 @@ class UnscheduledClosureTest(unittest.TestCase):
                 self.assertEqual(ref.session(CLOSURE)['status'], 'scheduled')
             self.assertEqual(out.getvalue(), '')         # 沒有資料庫是正常狀態，不是錯誤
 
+    # ---- verified_sessions()：結果只由呼叫端提供的快照決定 ----
+    def test_explicit_connection_does_not_read_another_databases_receipts(self):
+        # 全域資料庫的收據把 10-23 列為臨時休市；受檢查的連線沒有收據也沒有年度日曆，
+        # 只能依已核對的年度日曆判斷，不得混入另一個資料庫的收據。
+        self.receipt()
+        self.assertEqual(ref.session(CLOSURE)['status'], 'closed')
+        with closing(sqlite3.connect(':memory:')) as other:
+            self.assertIn(CLOSURE, ref.verified_sessions('2026-10-20', '2026-10-28', connection=other))
+        # 受檢查的連線自己有收據時，以它的收據為準。
+        with closing(sqlite3.connect(':memory:')) as other:
+            other.execute('CREATE TABLE session_months(month TEXT PRIMARY KEY,observed_through TEXT NOT NULL,'
+                          'dates TEXT NOT NULL,source_hash TEXT NOT NULL)')
+            other.execute('INSERT INTO session_months VALUES(?,?,?,?)', ('2026-10', '2026-10-31', json.dumps(OCTOBER), 'test'))
+            self.assertEqual(ref.verified_sessions('2026-10-20', '2026-10-28', connection=other),
+                             ['2026-10-20', '2026-10-21', '2026-10-22', '2026-10-27', '2026-10-28'])
+        # 沒有指定連線時讀全域資料庫，與 session() 一致。
+        self.assertNotIn(CLOSURE, ref.verified_sessions('2026-10-20', '2026-10-28'))
+
     # ---- 連續區段 ----
     def test_segments_stay_continuous_across_a_confirmed_closure(self):
         bars = [bar(day) for day in self.sessions]

@@ -95,22 +95,27 @@ def _actual_session_months():
     return value
 
 
-def _scheduled(day, source):
-    """表定交易日；官方收據已涵蓋當日卻未列為實際成交日時，改判臨時休市。"""
-    key = day.isoformat()
-    receipt = (_actual_session_months() or {}).get(key[:7])
-    if receipt and key <= receipt[0] and key not in receipt[1]:
-        return {'status': 'closed', 'reason': '官方實際成交日未列當日（臨時休市）', 'source': ACTUAL_SESSION_SOURCE}
-    return {'status': 'scheduled', 'reason': '表定交易日；仍以當日日線確認是否實際交易', 'source': source}
-
-
 def calendar_covers(year):
     """該年度是否有官方日曆（JSON 已核對年度，或之後年度的資料庫官方日曆）。"""
     return str(year) == references()['calendar']['year'] or _official_later_year(int(year)) is not None
 
 
 def session(day):
+    """交易日判斷：事前公告的開休市日曆，加上官方實際成交日收據認定的臨時休市。"""
     day = date.fromisoformat(day) if isinstance(day, str) else day
+    state = _planned_session(day)
+    if state['status'] == 'scheduled':
+        key = day.isoformat()
+        receipt = (_actual_session_months() or {}).get(key[:7])
+        if receipt and key <= receipt[0] and key not in receipt[1]:
+            return {'status': 'closed', 'reason': '官方實際成交日未列當日（臨時休市）', 'source': ACTUAL_SESSION_SOURCE}
+    return state
+
+
+def _planned_session(day):
+    """只依事前公告的開休市日曆判斷，不讀實際成交日收據。
+    verified_sessions 以呼叫端提供的連線為準，退回年度日曆時用這個，不混入全域資料庫的收據。"""
+    scheduled = {'status': 'scheduled', 'reason': '表定交易日；仍以當日日線確認是否實際交易'}
     calendar = references()['calendar']
     official = _official_later_year(day.year) if str(day.year) != calendar['year'] else None
     if official is not None:
@@ -119,7 +124,7 @@ def session(day):
             return {'status': 'closed', 'reason': '官方公告休市（TWSE 開休市日曆）', 'source': DB_CALENDAR_SOURCE}
         if day.weekday() >= 5 and day not in opened:
             return {'status': 'closed', 'reason': '週末休市', 'source': DB_CALENDAR_SOURCE}
-        return _scheduled(day, DB_CALENDAR_SOURCE)
+        return {**scheduled, 'source': DB_CALENDAR_SOURCE}
     holiday = calendar['closed'].get(day.isoformat())
     if holiday:
         source = calendar.get('closedSources', {}).get(day.isoformat(), calendar['source'])
@@ -127,7 +132,7 @@ def session(day):
     if day.weekday() >= 5:
         return {'status': 'closed', 'reason': '週末休市', 'source': calendar['source']}
     if str(day.year) == calendar['year']:
-        return _scheduled(day, calendar['source'])
+        return {**scheduled, 'source': calendar['source']}
     return {'status': 'unknown', 'reason': '尚無該年度官方日曆，不以平日推定已交易', 'source': None}
 
 
@@ -277,7 +282,8 @@ def verified_sessions(start, end, *, connection=None, allow_partial=False):
             closed, extra = calendars[cursor.year]
             opened = day not in closed and (cursor.weekday() < 5 or day in extra)
         elif str(cursor.year) == references()['calendar']['year']:
-            opened = session(cursor)['status'] == 'scheduled'
+            # 這個連線的收據沒有涵蓋當日：只依已核對的年度日曆，不讀全域資料庫的收據。
+            opened = _planned_session(cursor)['status'] == 'scheduled'
         else:
             if not allow_partial:
                 return None
