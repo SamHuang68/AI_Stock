@@ -1,3 +1,34 @@
+## 2026-12-22 補記 #312 前瞻帳本修正的正式發布（Private Web 與本機 18432 在 `f3da5dbe`）
+
+- 基底：`f3da5dbecb8ada7ee512fc27256150dbf22cf5eb`（origin/main，#311 的合併提交）；分支 `claude/revision-release-f3da5dbe`。補上下面兩節（#312、#313）留下的「未發布」；歷史段落不改。證據在 `AI-Workspace\docs\stock-terminal\release-f3da5dbe\`（不在 Git 內；被預檢擋下的第一次嘗試在 `release-29d66acb\`）。
+- 授權：Sam 2026-12-22 對「要現在把 #312 的修正發布到正式站與本機安裝嗎？」回覆「發布」，發布後再下達「開補記 PR」。範圍與前幾次相同：Private Web 的 stage → 停止 → 備份 → promote → 啟動 → 驗證，再把本機 18432 同步到同一版。WaveDeck 不在範圍，沒有更新也沒有重啟；主工作樹沒有更新。
+- 發布目標與範圍：目標 `f3da5dbe…`，前一版 `c883ceef635489f9b5b6bd48c485a61427190448`。該 SHA 的 push CI（run `50965786471`，workflow `ci`）ubuntu 與 windows 兩個工作皆成功，遠端 main 等於目標。前一版到目標動 8 個檔案，**對執行有影響的只有 `server/台股交易參考.py`**。`scripts/install_private_web_startup.ps1`（#310）會進入 release 樹，但實際執行的啟動器在安裝根的 `startup\`，不在 `current` 內、不隨 promote 更新（已於 2026-11-10 另行覆蓋）。其餘是測試 2 個、文件 3 個與 `.github/驗證計畫.json`。
+- 目標在途中改過一次：一開始以 `29d66acb01a304c94f717917f2e9f3341248b406`（#313 的合併提交）為目標並完成 stage（11:45:20～11:46:57，結束碼 0）。預檢回報「遠端 main 已改變」而停止：#311 在 11:44:34 被合併（不是本節這個工作階段做的），main 成為 `f3da5dbe…`，比 `29d66acb…` 多三個文件檔。預檢發生在任何停止、備份或 promote 之前，正式站沒有變動。之後改以 `f3da5dbe…` 重新建立計畫與 stage。沒用到的 stage `releases\29d66acb01a3` 留在安裝根，沒有刪。
+- 驗證計畫與 stage：以前一版為基底，把 #309、#310、#312、#313、#311 各合併提交上的計畫聯集成一份（3 個案例：文件不含絕對使用者路徑、私有網站啟動器的 host 使用獨立主控台、臨時休市由官方實際成交日收據認定），`變更驗證.py --check` 顯示 8 個變更檔全部涵蓋。stage 11:48:27～11:50:06，結束碼 0，manifest 為 `commit=f3da5dbe…`、`tests=passed`，3 個案例的收據都是 `EXECUTED`、結束碼 0。沒有做暫存根（`--install-root`）預演：發布工具在這個範圍內沒有變更，正式 stage 也不動服務。
+- 補跑未定義名稱掃描：下一節記的缺口（`tests.test_no_undefined_names` 在 CI 與本機都沒跑到）已在發布前補上。本機兩個 Python 都沒有 pyflakes，所以用 `pip install --target` 把 `requirements-ci.txt` 指定的 `pyflakes==4.0.2` 裝到工作階段的暫存資料夾（沒有裝進系統的 Python），在 `29d66acb…` 與 `f3da5dbe…` 的工作樹各跑一次，2 項測試都通過。
+- 預檢：`PREFLIGHT-OK`（11:50）。`expected-databases.json` 的 `sourceCommit` 先改成前一版 SHA，資料庫檔名集合與正式站 `current\data` 的 14 個檔案相同；正式站與本機的 `update_jobs` 在 11:50 都沒有執行中或排隊的工作。**走的是正常分支**：supervisor（PID 5364，2026-12-20 09:05 啟動）與後端 7280、閘道 10764 都在。這是修正版啟動器（#310）安裝後的第一次發布，不再是前三次的孤兒結構。
+- 正式執行（11:50:44 開始，12:01:28 完成，結束碼 0）：停止 11:50:59、備份 14 個 SQLite（約 6.2 GiB，備份證據 11:55:53）、發布前逐表核對 11:57:58、promote 11:58:41、資料保留核對 11:58:50、發布後逐表核對約 12:01、host 日誌的 `ready` 在 12:01:18、啟動驗證 12:01:28 完成。**正式站停機約 10 分 20 秒，發生在盤中**；前一次是 5 分 27 秒，這次時間主要花在備份與前後兩次逐表核對（行情資料庫已達 4.2 GiB）。`data-preserved.json`：434 個資料檔全部保留（`allPreserved: true`），排程定義不變；發布後行情筆數 1,604,361。新的 supervisor 是 PID 67484，其下各一個後端（34444）與閘道（61504）。
+- 發布後驗證（正式站，12:01 起，各項以當次查詢為準）：
+  - `current` 收據與後端 `/health` 的 `runtimeCommit` 都是 `f3da5dbe…`；閘道健康回應 `ok=true`、`upstream=true`、`mode=isolated-host`。
+  - 已安裝的 `server/台股交易參考.py` 雜湊 `3316a1ecd6bd1a651762ed5b65cff6ed36ed1c6e2cca648a0960e4e02c71ff72`，與 Git 中該提交的內容、manifest 的 `contentSha256` 三者相同。
+  - 以目標提交的程式、唯讀讀取正式站的 `market.db`：`session('2026-10-23')` 為 `closed`（來源是實際成交日收據），10-22 與 10-27 為 `scheduled`，`verified_sessions('2026-10-20', '2026-10-28')` 不含 10-23。這是在安裝目錄之外執行同一份程式（位元組已核對相同），不是向運行中的服務查詢。
+  - 未登入請求（不帶任何 token）對閘道 `/` 與 `/api/pulse` 都回 401；`tailscale serve status` 為 tailnet only、轉送到 18434。
+  - 啟動後日誌：host 由 `backend_start` 到 `ready` 約 2 秒，閘道 `bind_success`；`private_web_startup.jsonl` 有這次的 `host_start` 與 `host_spawned`（release `f3da5dbecb8a`），排程狀態為執行中。12:09 檢查時，啟動後的稽核紀錄只有本次驗證送出的兩筆 401。
+- 本機 18432：12:02:05 以 WMI（`Win32_Process.Create`）啟動一支包裝腳本去執行既有的 `local_restart.ps1`，輸出導到檔案。登記的舊程序 PID 7400（`runtimeCommit=c883ceef…`）核對身分後停止，`local_release.py sync` 回報 `changed: true`，`start_local.ps1` 結束碼 0，包裝腳本在 12:07:10 正常結束（前兩次發布它都不返回）。新程序 PID 67044（2026-12-22 04:07:07 UTC，台北 12:07:07）建立時間與 `local_process.json` 收據一致；`local_release.py status` 顯示 `installedCommit` 與 `desiredCommit` 都是 `f3da5dbe…`、`needsSync=false`；`/health` 的 `runtimeCommit` 為 `f3da5dbe…`。以 `QueryInformationJobObject` 列出工具所在 job 的成員，新程序**不在其中**，工作階段結束不會把它一併停止。修正檔位元組與休市判斷的核對結果與正式站相同。本機停機約 5 分鐘（12:02～12:07）。
+- **未驗證**：
+  - **每日留存的實際結果**。留存只在平日 14:00～21:00 執行，本節寫於 12 時許；兩邊帳本最近一次留存仍是 2026-12-21 20:56（正式站）與 20:57（本機）的 0 筆。修正是否讓現場的 `priceInputs` 恢復，要看 14:00 之後的第一次留存，本節沒有這項證據。
+  - 遠端 HTTPS（Tailscale 端）冒煙測試、Owner／Reader 權限與 `/notify` 的 403、localhost 與 Tailscale 位元組比對都沒有做（需要 token，程序規定沒授權不跑）。
+  - 版面驗證（直式、橫式、桌機）沒做：本次沒有改任何前端檔案。
+  - 完整測試套件沒有跑。
+  - 盤中停機約 10 分鐘期間，正式站的盤中更新是否留下缺口，沒有檢查。
+- 沿用未做（見下面 #312 的兩節）：2026-10-27～12-21 錯過的交易日事件不回填；沒有「留存連續多日 0 筆」的警示；2026-10-23 休市的官方公告原因未查證。
+- 清理（尚未做，等 Sam 要求）：
+  - worktree：`fix-forward-ledger`、`revision-forward-ledger-312`、`release-29d66acb`（detached）、`release-f3da5dbe`（detached）與本節的 `revision-release-f3da5dbe`。
+  - 分支（本機與遠端）：`claude/fix-forward-ledger-unscheduled-closure`、`claude/revision-forward-ledger-312` 與本節的 `claude/revision-release-f3da5dbe`。
+  - 安裝根裡沒用到的 stage `releases\29d66acb01a3`；工作階段暫存區的正式站帳本複本（約 1.4 GB）與 pyflakes。
+  - 這次發布另外新增一份正式站資料庫備份（約 6.2 GiB）與一份本機同步備份，依既有做法保留。
+- 驗證：本節只改文件。`.github/驗證計畫.json` 以目前 origin/main（`f3da5dbe…`）為基底，只含一個文件案例（`tests.test_dist_scrub`，確認文件不含絕對使用者路徑），做法同 #313。
+
 ## 2026-12-22 補記 #312 的合併（main 在 `f4db5722`）
 
 - 基底：`f4db57222f16fa36c924aae02e1b4c331a7ad582`（origin/main，#312 的合併提交）；分支 `claude/revision-forward-ledger-312`。補上下一節（#312）留下的「未合併、未發布」；下一節是歷史段落，不改。
