@@ -2,7 +2,7 @@
   "project": "SamHuang68/AI_Stock",
   "schemaVersion": 1,
   "scope": "targeted",
-  "baseCommit": "f4db57222f16fa36c924aae02e1b4c331a7ad582",
+  "baseCommit": "29d66acb01a304c94f717917f2e9f3341248b406",
   "documentation": [
     "docs/revision.md"
   ],
@@ -11,14 +11,16 @@
       "id": "文件不含絕對使用者路徑",
       "kind": "unittest",
       "timeoutSeconds": 600,
-      "reason": "補記 #312 的合併；由 test_dist_scrub 確認修訂紀錄不含絕對使用者路徑",
+      "reason": "修正 docs/macro-source-date-contract.md 的兩個簡體字並記錄 repo 內其他殘留；沒有程式或測試引用這份文件，由 test_dist_scrub 確認文件與修訂紀錄不含絕對使用者路徑",
       "targets": [
         "tests.test_dist_scrub"
       ],
       "changes": [
+        "docs/macro-source-date-contract.md",
         "docs/revision.md"
       ],
       "inputs": [
+        "docs/macro-source-date-contract.md",
         "docs/revision.md",
         "tests/test_dist_scrub.py"
       ]
