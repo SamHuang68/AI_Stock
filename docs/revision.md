@@ -1,3 +1,28 @@
+## 2026-12-22 補記 #312 的合併（main 在 `f4db5722`）
+
+- 基底：`f4db57222f16fa36c924aae02e1b4c331a7ad582`（origin/main，#312 的合併提交）；分支 `claude/revision-forward-ledger-312`。補上下一節（#312）留下的「未合併、未發布」；下一節是歷史段落，不改。
+- 授權：Sam 2026-12-22 依序下達「CI 通過後合併 #312」「開補記 PR」。本 PR 的合併、清理與 #312 的發布都另需授權。
+- #312：兩個提交，`847cda0c8fb5c9bd1876d90062639c4f7efbc5ff`（修正）與 `325b361047bdbd5d1b0a32809e384ddda12f2adb`（審查修正，PR 最終 head）。合併提交 `f4db57222f16fa36c924aae02e1b4c331a7ad582`，GitHub 記錄 2026-12-22 03:19:45 UTC（台北 11:19:45），以 merge commit 合併並用 `--match-head-commit` 鎖定 `325b3610…`；父提交是 `edb2ec24…` 與 `325b3610…`。合併當下三項檢查（test ubuntu-latest、test windows-latest、Cursor Approval Agent: Pull Request Router）皆為成功，`mergeStateStatus` 為 CLEAN，唯一的審查串已解決。帶入 main 的是下一節列的 5 個檔案（516 行新增、23 行刪除）。
+- Codex 審查：只審了第一個提交 `847cda0c…`（一則 P2，處理經過見下一節「審查的後續」）。第二個提交 `325b3610…` **沒有被重新審查**：Codex 的摘要留言到合併時仍停在 `commit_sha: 847cda0c…`、`has_unresolved_findings: true`，沒有針對 `325b3610…` 的審查紀錄；審查串是由修正方回覆後標為已解決。所以審查修正本身只有測試與 CI 的證據，沒有第二方審查。
+- CI 實際驗了什麼：
+  - PR 的 CI（run `50941301979`）驗的是 PR 合併參照提交 `58465b8`（`325b3610…` 併入 `edb2ec24…`）。ubuntu 與 windows 兩個工作裡，`.github/驗證計畫.json` 的兩個案例（「臨時休市由官方實際成交日收據認定」的 18 個目標模組、「文件不含絕對使用者路徑」）都是 `EXECUTED` 且通過。
+  - main 的 push CI（run `50962076174`）對 `f4db5722…` 成功，兩個案例都是 `REUSE`（輸入未變，沿用，沒有重跑）。
+  - 這證明修正後的 18 個目標模組在 CI 的 Linux 與 Windows 都通過；不代表完整套件通過，完整套件這次沒有跑。
+  - **沒有跑到的檢查**：`tests.test_no_undefined_names`（以 pyflakes 掃描全部 Python 檔的未定義名稱）不在 #312 的驗證計畫目標內，所以 CI 雖然安裝了 pyflakes，並沒有對 `server/台股交易參考.py` 的改動執行這項掃描；本機沒有安裝 pyflakes，也沒有跑。下一節寫過「pyflakes 留給 CI」，實際上 CI 沒有涵蓋。新增的函式都有測試直接執行到，但這不等於靜態掃描通過。
+- 發布狀態：**未發布**。2026-12-22 11:26（台北）唯讀重查：Private Web 與本機 18432 的 `current` 收據都是 `c883ceef635489f9b5b6bd48c485a61427190448`，18432 `/health` 的 `runtimeCommit` 同為 `c883ceef…`，兩者都**不含** #312 的修正。依下一節的根因，現場的每日留存在發布前仍會是 `priceInputs: 0`；合併後沒有重新讀帳本確認這一點。正式站的 `/health` 要登入，這次沒有查，以 `current` 收據為準。要生效須走 stage → promote（授權與流程見共用規則 `0007`），由 Sam 決定時機。
+- 發布後要看什麼：平日 14:00–21:00 的下一次每日留存，`priceInputs` 不再是 0、狀態不再停在 `waiting`。下一節的正式資料唯讀重演（以 2026-12-21 21:30 為基準）得到 `priceInputs` 2,008、新增事件 469 筆、新增成熟結果 5,397 筆，可作為量級參考；重演用的是第一個提交的程式，審查修正沒有改 `session()` 的判斷，重演沒有重跑。
+- 主工作樹：仍在 `c883ceef635489f9b5b6bd48c485a61427190448`，**沒有更新**，落後 main 三個合併（#309、#310、#312）；`data/` 下的執行期修改與未追蹤檔原樣留著。本 PR 合併後會落後四個；更新主工作樹需另外下令。
+- 與 #311 的關係：#311（`claude/fix-macro-doc-simplified`）仍開啟，它的分支已在提交 `3fcf2a3` 併入 `f4db5722…` 並解決 `docs/revision.md` 與驗證計畫的衝突（不是本節這個工作階段做的），GitHub 顯示可合併、狀態 CLEAN。本 PR 與 #311 都改 `docs/revision.md` 的開頭與 `.github/驗證計畫.json`，兩者之間後合併的一方需要再併入一次 main 並更新 `baseCommit`。
+- 清理（尚未做，等 Sam 要求）：#312 的 worktree `fix-forward-ledger` 與分支 `claude/fix-forward-ledger-unscheduled-closure`（本機與遠端）；本節的 worktree `revision-forward-ledger-312` 與分支 `claude/revision-forward-ledger-312`（本機與遠端）。重演用的正式站帳本複本（約 1.4 GB，在工作階段暫存區，不在 Git 內）也還沒刪。
+- 仍未做、仍未驗證（沿用下一節，沒有新的證據）：
+  - 修正還沒在任何安裝上運行。
+  - 2026-10-27～12-21 錯過的 40 個交易日事件不回填，是否回填待 Sam 決定。
+  - 沒有加「留存連續多日 0 筆」的警示，同類停擺仍要靠人發現。
+  - 2026-10-23 休市的官方公告原因沒有查證；判定依據是官方實際成交日收據與當日全市場無成交。
+  - 收據與年度日曆共用一小時快取，收據入庫後最慢一小時才生效；每日留存每 10 分鐘重試，正常情況會自行補上，只有收據在 20:00 之後才入庫的那一天可能漏掉當日的新事件。這是讀程式得到的判斷，沒有實測。
+  - 完整測試套件沒有跑（依規則需 Sam 同意）。
+- 驗證：本節只改文件。`.github/驗證計畫.json` 以目前 origin/main（`f4db5722…`）為基底，只含一個文件案例（`tests.test_dist_scrub`，確認文件不含絕對使用者路徑），做法同 #308。
+
 ## 2026-12-22 修正前瞻帳本停擺：臨時休市改由官方實際成交日收據認定（2026-10-23 被當成缺漏交易日）
 
 - 基底：`edb2ec2466ab688100073f4529d1899f65369baa`（origin/main，#310 的合併提交）；分支 `claude/fix-forward-ledger-unscheduled-closure`。**未合併、未發布；正式站與本機安裝仍在 `c883ceef635489f9b5b6bd48c485a61427190448`，現場的每日留存仍是 0 筆。**
