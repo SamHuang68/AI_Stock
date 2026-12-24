@@ -1,3 +1,55 @@
+## 2026-12-24 補記 #315 年曆修正的正式發布（Private Web 與本機 18432 在 `d54ffaee`）
+
+- 基底：`d54ffaee8114277c0c9327dd21d1e9b26f81abff`（origin/main，#316 的合併提交）；分支 `claude/revision-release-d54ffaee`。補上下面兩節（#316、#315）留下的「未發布」；歷史段落不改。證據在 `AI-Workspace\docs\stock-terminal\release-d54ffaee\`（不在 Git 內）。時間除另外標示外都是台北時間。
+- 授權：Sam 2026-12-24 對 #316 下達「CI 通過後合併」；合併後對「要現在把 #315 發布到正式站與本機嗎？」回覆「發布」；發布後再下達「開補記 PR」。發布範圍與前幾次相同：Private Web 的 stage → 停止 → 備份 → promote → 啟動 → 驗證，再把本機 18432 同步到同一版。WaveDeck 不在範圍，沒有更新也沒有重啟；主工作樹沒有更新。本 PR 的合併與清理另需授權。
+- #316 的合併（上一節寫於合併之前，這裡補上）：GitHub 記錄 2026-12-24 13:08:05 UTC（台北 21:08:05），以 merge commit 合併並用 `--match-head-commit` 鎖定 `c711765b9de9db62bacbb46a69388f8aeebab343`。合併提交 `d54ffaee…` 的父提交是 `133ed7c6…` 與 `c711765b…`，內容樹（`cf032657da100939efd0fcafb89731d6effbf5e5`）與 `c711765b…` 相同。合併前 PR 的三項檢查（test ubuntu-latest 與 test windows-latest，run `51572368424`；Cursor Approval Agent: Pull Request Router）皆為成功，`mergeStateStatus` 為 CLEAN，沒有開啟自動合併，遠端分支保留。只帶入 `docs/revision.md` 與 `.github/驗證計畫.json`。PR 上沒有第二方審查：審查紀錄 0 筆，留言只有 Codex 機器人的兩則，其中一則說明程式審查的用量已達上限；沒有重新觸發審查。
+- 發布目標與範圍：目標 `d54ffaee…`，前一版 `f3da5dbecb8ada7ee512fc27256150dbf22cf5eb`。該 SHA 的 push CI（run `51591475391`，workflow `ci`）ubuntu 與 windows 兩個工作皆成功。stage 之前先 `git fetch` 並核對遠端 main 等於目標，當時沒有開啟中的 PR（2026-12-22 那次的教訓）。前一版到目標是 #314、#315、#316 三個合併，動 5 個檔案（575 行新增、5 行刪除），**對執行有影響的只有 `server/個股研究維護.py`**；其餘是測試 1 個（`tests/test_tw_calendar_daily_check.py`）、文件 2 個與 `.github/驗證計畫.json`。沒有前端檔案變更，發布工具也沒有變更。
+- 驗證計畫與 stage：以前一版為基底，把 #314、#315、#316 各合併提交上的計畫聯集成一份（3 個案例：每日核對官方年度開休市日曆、每日排程與留存的既有契約、文件不含絕對使用者路徑），`變更驗證.py --check` 顯示 5 個變更檔全部涵蓋。stage 21:43:19～21:46:10，結束碼 0，manifest 為 `commit=d54ffaee…`、`tests=passed`；3 個案例的收據都是 `EXECUTED`、結束碼 0，依序執行 102、59、12 項測試，其中第二個案例有 1 項跳過（見下一點）。沒有做暫存根（`--install-root`）預演：發布工具在這個範圍內沒有變更，正式 stage 也不動服務。
+- 補跑未定義名稱掃描：stage 跳過的那一項是 `tests.test_no_undefined_names` 的靜態掃描，原因是本機的 Python 沒有 pyflakes（同下面 #312 發布那一節）。發布前另外用工作階段暫存資料夾裡的 `pyflakes==4.0.2`（沒有裝進系統的 Python）在目標提交的工作樹補跑，2 項測試都通過。
+- 預檢：`PREFLIGHT-OK`（21:46:54）。`expected-databases.json` 的 `sourceCommit` 先改成前一版 SHA，資料庫檔名集合與正式站 `current\data` 的 14 個檔案相同。21:41 唯讀查核：兩套安裝都在 `f3da5dbe…`；`update_jobs` 沒有執行中或排隊的工作（21:46 再查一次，結果相同）；當天三個每日時段（18:39、19:39、20:39 交付）與之後的結報、留存工作都已成功結束，最後一筆約在 21:00 結束。走的是正常分支：supervisor（PID 67484，2026-12-22 發布時啟動）與後端 34444、閘道 61504 都在。
+- 正式執行（21:47:31 開始，22:15:23 完成，結束碼 0）：停止 21:48:07、備份 14 個 SQLite（7,504,007,168 bytes，約 7.0 GiB；21:48:13～22:09:06，14 筆都驗證通過）、發布前逐表核對 22:11:55、promote 22:12:29、資料保留核對 22:12:41、發布後逐表核對 22:15:01、要求啟動 22:15:09、host 日誌的 `ready` 在 22:15:17、啟動驗證 22:15:23 完成。**正式站停機約 27 分鐘（21:48:07～22:15:17），在台股收盤與當天的每日時段都結束之後**；前一次是 10 分 20 秒，多出來的時間見下一點。`data-preserved.json`：443 個資料檔全部保留（`allPreserved: true`），排程定義不變。發布前後的逐表核對都通過，`allDatabaseSchemasAndValuesUnchanged` 為 true；行情 1,611,281 筆，雜湊前後相同。新的 supervisor 是 PID 42232，其下各一個後端（60828）與閘道（1736）。
+- **停機比預估長的原因與處置**（事前向 Sam 估的是 11～12 分鐘）：
+  - 現象：備份花了 20 分 53 秒。前一次發布是 294 秒（約 6.2 GiB）；照資料量推算，這次應該是 5.5 分鐘左右。扣掉備份，其餘步驟合計約 6 分 17 秒。
+  - 查證（都是唯讀取樣）：備份程序一直在前進，沒有卡住，只是很慢。22:00 取樣它只取得一個核心的 9%；到 22:03:57 累計 CPU 時間 180 秒，也就是開始後 15 分 44 秒平均約 19%。22:04:53 連續 8 次取樣，主執行緒 4 次是 `Ready`（排隊等 CPU）、4 次是 `Running`，約 6 秒只取得 1.25 秒 CPU。記憶體可用 57.9 GB、沒有換頁，磁碟（NVMe）佇列長度是 0。同一時間有兩個 Playwright 的 headless 瀏覽器程序各佔約 5.4～5.8 個邏輯核心，優先權是 AboveNormal，那是另一個工作階段在跑另一個專案的自動化測試；16 個邏輯核心裡閒置的約 1.9 個。備份程序與發布腳本的優先權是 Normal。
+  - 處置：沒有動別的工作階段的程序。22:06:23 只把這次發布自己的備份程序與發布腳本調成 High；22:07:26 取樣，備份取得一個核心的 99%、讀取約 403 MB/s，其餘在 22:09:06 完成（調高後 2 分 43 秒）。後面的發布前逐表核對、promote 與發布後逐表核對，由一支小腳本逐一調成 High（`priority_watch.ps1`，只認命令列屬於這次發布資料夾的程序）；本機同步的兩個步驟同樣處理（`priority_watch_local.ps1`），伺服器程序沒有調整。調整紀錄在 `priority-adjust.log`。
+  - 根因判定：備份工具的逐列簽章是單執行緒、吃 CPU 的工作，以 Normal 優先權執行時排不過優先權較高的 CPU 負載。「調高優先權後立刻恢復」是直接證據。爭用對象是那兩個瀏覽器程序，是由當時的 CPU 佔用推定，沒有做對照（例如等對方結束後不調優先權重跑一次）；還有約 1.9 個核心閒置時備份為什麼仍排不到 CPU，沒有再查。
+  - 防再發（操作面，沒有改任何工具）：停止服務之前先看整機的 CPU 負載；有爭用就等對方結束，或正式執行一開始就調高發布步驟的優先權。Windows 的子程序不會繼承 High，要逐一調。發布工具（不在 Git 內）的 Python 步驟沒有逾時，也不會自己調整優先權，這兩點都沒有改；共用的發布程序文件還沒有補上這一點。要不要改工具或程序文件由 Sam 決定。
+  - 順帶觀察：正式站的 host、後端、閘道三個程序是 BelowNormal（22:17 查到；排程 `StockTerminal_PrivateWeb_Host` 的優先權設定是 7，也就是工作排程器的預設值）。同一台機器有高優先權的 CPU 負載時，正式站的回應同樣可能被排擠；這次沒有量測，也沒有改排程。
+- 發布後驗證（正式站，22:15 起，各項以當次查詢為準）：
+  - `current` 收據與後端 `/health/live` 的 `runtimeCommit` 都是 `d54ffaee…`；閘道健康回應 `ok=true`、`upstream=true`、`mode=isolated-host`；`started-version.json` 的 `codeProof.allMatched` 為 true。
+  - 已安裝的 `server/個股研究維護.py` 雜湊 `9f16b01fc15f3a0227da516fcd32e33b5e028fe2c5722e5a9086ef729908d404`，與 Git 中該提交的內容、manifest 記錄的雜湊三者相同。
+  - 未登入請求（不帶任何 token）對閘道 `/` 與 `/api/pulse` 都回 401；`tailscale serve status` 為 tailnet only、轉送到 18434。
+  - 啟動後日誌：host 由 `backend_start` 到 `ready` 約 2 秒，閘道 `bind_success`；`private_web_startup.jsonl` 有這次的 `host_start` 與 `host_spawned`（release `d54ffaee8114`），排程狀態為執行中，沒有殘留的 transition 檔。22:17 檢查時，啟動後的稽核紀錄只有本次驗證送出的兩筆 401；22:23 檢查時，啟動後的 9 筆更新工作（`pulse_update_jobs_v1`）都成功。
+  - 22:30 再查一次，後端 `/health/live` 仍回 `d54ffaee…`。
+- **年曆修正的現場驗收（兩套都通過）**：
+  - 基準（本機同步前，21:48；當時正式站發布進行中，沒有讀它的資料庫）：資料目錄沒有 `stock_daily_calendar.json`；`calendar_years` 只有 2021～2026，2026 年度列上次核對是 2026-12-18；`market_sessions` 的 2027 年是 0 筆；`session('2027-01-01')` 與 `session('2027-01-04')` 都是 `unknown`（尚無該年度官方日曆）。21:41 也確認過正式站的資料目錄沒有這個收據檔。
+  - 正式站（22:16）：新後端 22:15:15 啟動，收據的嘗試時間是 22:15:16，2026 與 2027 兩個年度都是 `completed`（`closed` 24／26、`opened` 3／3）。`calendar_years` 多了 2027（核對時間 22:15:17），2026 年度列也重新核對（22:15:16）。`market_sessions` 的 2027 年有 242 筆（2027-01-04～2027-12-30），2026 年是 241 筆。`session('2027-01-01')` 為 `closed`、`session('2027-01-04')` 為 `scheduled`，來源是資料庫的 `calendar_years`；`2026-12-25` 為 `closed`（行憲紀念日）、`2026-12-28` 為 `scheduled`。
+  - 本機（22:23）：結果相同。新程序 22:21:06 啟動，收據的嘗試時間是 22:21:07，`calendar_years` 的 2026、2027 核對時間是 22:21:07、22:21:08；`market_sessions` 的 2026 年同步前後都是 241 筆。
+  - 做法：以目標提交的同一份程式（安裝檔的位元組已核對相同）在安裝目錄之外唯讀讀取安裝的 `market.db`（`mode=ro` 加 `query_only`，對外請求一律改成拋錯），不是向運行中的服務查詢。核對腳本是證據資料夾的 `verify_installed.py`。
+  - 這證明常駐迴圈第一輪的 `calendar_tick` 在兩套安裝上實際執行、對證交所的請求成功，寫入後 `台股交易參考.session()` 對 2027 年改判。#315 一節「修正還沒在任何安裝上運行；常駐迴圈的接線只有測試證據」這一項就此補上；還沒證明的見下面「未驗證」。
+- 本機 18432：22:16:34 以 WMI（`Win32_Process.Create`）啟動包裝腳本去執行既有的 `local_restart.ps1`，輸出導到檔案；包裝腳本 22:16:35 開始、22:21:12 正常結束。登記的舊程序 PID 67044（`runtimeCommit=f3da5dbe…`）核對身分後停止，`local_release.py sync` 回報 `changed: true`，`start_local.ps1` 結束碼 0。新程序 PID 2324（2026-12-24 14:21:06 UTC，台北 22:21:06）建立時間與 `local_process.json` 收據一致；`local_release.py status` 顯示 `installedCommit` 與 `desiredCommit` 都是 `d54ffaee…`、`needsSync=false`；`/health` 的 `runtimeCommit` 為 `d54ffaee…`。以 job 成員清單核對，新程序**不在**工具所在的 job 內，工作階段結束不會把它一併停止。22:23 檢查時，啟動後的 3 筆更新工作（`pulse_update_jobs_v1`）都成功；22:30 再查，`/health/live` 仍回 `d54ffaee…`。本機停機約 4.5 分鐘（落在 22:16:35～22:21:06 之間）。
+- `shadowEarlyWarning` 的後續（上一節記的是「是否重新開啟待 Sam 決定」）：
+  - 決定：Sam 2026-12-24 在那個唯讀調查的工作階段，對「要在兩套安裝重新開啟預警研究記錄嗎？」回覆「年曆發布後再開」。本節查看過該工作階段的對話紀錄，原話如此。依該工作階段的筆記，條件是兩套 `market.db` 的 `calendar_years` 都有 2027，只看發布版本不夠；這個決定不包含年曆版本本身的發布。
+  - 現況：條件已經成立（見上面的驗收）。22:31 唯讀查看，正式站的資料目錄仍然沒有開關檔，本機的開關檔仍然只有 `shadowConsensusAttention`（檔案時間 2026-09-26），也就是**兩套都還沒有開啟，沒有人改過設定**。Sam 在發布的工作階段沒有下令開啟，所以沒有動。
+  - 開啟的做法（該工作階段的筆記，本節沒有重做查證）：兩套資料目錄的 `feature_flags.local.json` 併入 `"shadowEarlyWarning": true`，本機保留既有的鍵，正式站新建檔案，不必重啟。開啟前確認 `decision_history.db` 的 `decision_publish_intents` 是 0 筆；開啟後看下一次情境發布的 `decision_commits` 是否 `earlyWarnings.enabled=true`、新的觀測列是否 `eligible=true`。
+  - 提醒（沿用上一節）：這個開關會同時打開預警訊號、事件、畫面面板與研究記錄，沒有只記錄的開法。開啟的時間與結果要再補記到本檔，免得啟用狀態又在沒有紀錄的情況下改變。
+- **未驗證**：
+  - **2027-01-04 當天每日時段實際交付並完成**。現在能證明的只到「日曆已到位、那一天判定為交易日」；當天 18:30 之後才看得到每日工作有沒有照常執行。
+  - 換日後的每日重新核對：2026-12-25（休市日）第一輪迴圈之後，收據的 `day` 應該變成 2026-12-25；本節寫於 12-24 深夜，沒有這項證據。
+  - 遠端 HTTPS（Tailscale 端）冒煙測試、Owner／Reader 權限與 `/notify` 的 403、localhost 與 Tailscale 位元組比對都沒有做（需要 token，程序規定沒授權不跑）。
+  - 版面驗證（直式、橫式、桌機）沒做：本次沒有改任何前端檔案。
+  - 完整測試套件沒有跑。
+  - 停機約 27 分鐘期間，正式站的即時更新是否留下缺口，沒有檢查。正式站完整的 `/health` 也沒有抓，只查了 `/health/live` 與閘道健康。
+  - #315、#316 都沒有第二方審查（見上面與下面兩節）。
+- 沿用未做（見下面 #315 一節）：每日更新的同意範圍文字要不要補一句每天核對一次，仍待 Sam 決定；`stored_calendar` 不檢查回應內容、根因二的發生頻率、證交所端點午夜後是否穩定等，都沒有新的證據。
+- 主工作樹：仍在 `c883ceef635489f9b5b6bd48c485a61427190448`，**沒有更新**，落後 main 八個合併（#309、#310、#312、#313、#311、#314、#315、#316）；`data/` 下的執行期修改與未追蹤檔原樣留著。本 PR 合併後會落後九個；更新主工作樹需另外下令。
+- 清理（尚未做，等 Sam 要求）：
+  - worktree：`tw-calendar-year-preload`、`revision-tw-calendar-315`、`release-d54ffaee`（detached）與本節的 `revision-release-d54ffaee`。
+  - 分支（本機與遠端）：`claude/tw-calendar-year-preload`、`claude/revision-tw-calendar-315` 與本節的 `claude/revision-release-d54ffaee`。
+  - 安裝根裡沒用到的 stage `releases\29d66acb01a3`（2026-12-22 留下的，仍在）；工作階段暫存區的 pyflakes。
+  - 這次發布另外新增一份正式站資料庫備份（約 7.0 GiB）與一份本機同步備份，依既有做法保留。
+- 驗證：本節只改文件。`.github/驗證計畫.json` 以目前 origin/main（`d54ffaee…`）為基底，只含一個文件案例（`tests.test_dist_scrub`，確認文件不含絕對使用者路徑），做法同 #313。
+
 ## 2026-12-24 補記 #315 的合併（main 在 `133ed7c6`）
 
 - 基底：`133ed7c6be61128c9786ad79cac11db8ba87ce87`（origin/main，#315 的合併提交）；分支 `claude/revision-tw-calendar-315`。補上下一節（#315）留下的「未合併、未發布」；下一節是歷史段落，不改。
