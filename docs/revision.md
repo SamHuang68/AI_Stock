@@ -1,3 +1,33 @@
+## 2026-12-24 補記 #315 的合併（main 在 `133ed7c6`）
+
+- 基底：`133ed7c6be61128c9786ad79cac11db8ba87ce87`（origin/main，#315 的合併提交）；分支 `claude/revision-tw-calendar-315`。補上下一節（#315）留下的「未合併、未發布」；下一節是歷史段落，不改。
+- 授權：Sam 2026-12-24 依序下達「合併 #315」「開補記 PR」。本 PR 的合併、清理與 #315 的發布都另需授權。
+- #315：一個提交 `b90836656f4c40bf7d80b82a41c08eb5cfe59d87`。合併提交 `133ed7c6be61128c9786ad79cac11db8ba87ce87`，GitHub 記錄 2026-12-24 10:52:38 UTC（台北 18:52:38），以 merge commit 合併並用 `--match-head-commit` 鎖定 `b9083665…`；父提交是 `2769004c…` 與 `b9083665…`。合併前 main 沒有被推進，合併提交的內容樹（`d8026412308aa7ef9d10f5f72b512b3ce1ae5a96`）與 `b9083665…` 相同，main 上的內容就是受測的那一份。合併當下三項檢查（test ubuntu-latest、test windows-latest、Cursor Approval Agent: Pull Request Router）皆為成功，`mergeStateStatus` 為 CLEAN，沒有開啟自動合併。帶入 main 的是 5 個檔案（780 行新增、5 行刪除）：`server/個股研究維護.py`、`tests/test_tw_calendar_daily_check.py`、`docs/revision.md`、`docs/個股資料與留存解方.md`、`.github/驗證計畫.json`。
+- 審查：PR 上**沒有任何第二方審查**。
+  - Codex 的自動審查沒有執行。PR 開啟後 Codex 機器人留下兩則留言：一則是審查摘要，狀態為失敗（無法完成審查）；一則說明程式審查的用量已達上限。合併前後各唯讀查過一次：PR 沒有審查紀錄，行內留言 0 則，一般留言只有這兩則。沒有重新觸發審查。
+  - `Cursor Approval Agent: Pull Request Router` 這項檢查顯示成功；它的內容沒有查看，不當作審查證據。
+  - 所以 #315 的審查只有下一節記的同供應商（同模型）隔離審查一輪加一次再確認。
+- CI 實際驗了什麼：
+  - PR 的 CI（run `51560711256`，Python 3.12）驗的是 PR 合併參照提交 `8f6e89a4b4bbd3f1823d98369963b9dbf30dc582`（`b9083665…` 併入 `2769004c…`，內容樹同為 `d8026412…`）。ubuntu 與 windows 兩個工作裡，`.github/驗證計畫.json` 的三個案例（「每日核對官方年度開休市日曆」「每日排程與留存的既有契約」「文件不含絕對使用者路徑」，共 15 個目標模組）都是 `EXECUTED` 且通過。
+  - main 的 push CI（run `51569658437`）對 `133ed7c6…` 成功，三個案例都是 `REUSE`（輸入未變，沿用，沒有重跑）。
+  - 這證明計畫內的目標模組在 CI 的 Linux 與 Windows 以 Python 3.12 通過；不代表完整套件通過，完整套件這次沒有跑。服務實際使用的 Python 3.14 只在本機跑過（見下一節）。
+  - 未定義名稱掃描：下面 #312 的補記記過 `tests.test_no_undefined_names` 不在當時的計畫目標內、CI 沒有跑到。這次它在「每日排程與留存的既有契約」的目標內，CI 在執行案例之前已依 `requirements-ci.txt` 安裝 pyflakes 4.0.2。CI 記錄只印出各案例的決定與結果，沒有逐項測試數；靜態掃描沒有被跳過，是由「那一項只在匯入不到 pyflakes 時才跳過」推得，沒有逐項核對 CI 的收據。
+- 發布狀態：**未發布**。2026-12-24 19:01（台北）唯讀重查：Private Web 與本機 18432 的 `current` 收據都是 `f3da5dbecb8ada7ee512fc27256150dbf22cf5eb`，18432 `/health` 的 `runtimeCommit` 同為 `f3da5dbe…`，兩者都**不含** #315 的修正。正式站的 `/health` 要登入，這次沒有查，以 `current` 收據為準；兩邊資料庫的年度日曆這次沒有重查。要生效須走 stage → promote（授權與流程見共用規則 `0007`），由 Sam 決定時機。期限沿用下一節：2027-01-04 18:30 第一個每日時段之前要跑在兩套安裝上；發布後要看的項目也見下一節。
+- 下一節「順帶觀察」的後續：`signal_research_observations` 停在 2026-09-24 的原因，2026-12-24 由另一個唯讀工作階段查出，是功能開關 `shadowEarlyWarning` 沒有開啟，不是寫入程式壞掉。這與年曆修正無關，本 PR 沒有處理。
+  - 本節重新核對過的部分：`server/decision_context.py` 只在 `is_enabled('shadowEarlyWarning')` 時才呼叫 `early_warning.process_context`（`f3da5dbe…` 的第 1707～1710 行），否則回 `SHADOW_DISABLED`；`server/feature_settings.py` 對這個開關的預設是關閉，開啟方式是資料目錄的 `feature_flags.local.json`、環境變數 `ST_SHADOW_EARLY_WARNING` 或 `ST_ENABLE_SHADOW_RESEARCH`；兩套安裝的這兩個程式檔與 Git 中 `f3da5dbe…` 的內容雜湊相同；本機安裝資料目錄的開關檔只開了 `shadowConsensusAttention`，正式站的資料目錄沒有開關檔。
+  - 該工作階段的查證，本節沒有重做：兩套安裝當天最新 500 筆 `decision_commits` 都是 `SHADOW_DISABLED`；使用者與機器層級的環境變數、現行排程與啟動腳本都沒有設定這個開關；正式站在 2026-09-26 換監護程序後不再寫入。
+  - 該工作階段的推論：2026-09-26 之前是靠程序的環境變數開啟；年曆修正發布前重新開啟，新觀測會因為缺 2027 年度日曆被記成不合格。誰、何時、是否刻意停用都不知道。
+  - 是否重新開啟待 Sam 決定，沒有人改過任何設定。依該工作階段的說明，這個開關會同時打開預警訊號、事件、畫面面板與研究記錄，沒有只記錄的開法。
+- 主工作樹：仍在 `c883ceef635489f9b5b6bd48c485a61427190448`，**沒有更新**，落後 main 七個合併（#309、#310、#312、#313、#311、#314、#315）；`data/` 下的執行期修改與未追蹤檔原樣留著。本 PR 合併後會落後八個；更新主工作樹需另外下令。
+- 其他 PR：2026-12-24 19:01（台北）查詢時沒有其他開啟的 PR。
+- 清理（尚未做，等 Sam 要求）：#315 的 worktree `tw-calendar-year-preload` 與分支 `claude/tw-calendar-year-preload`（本機與遠端）；本節的 worktree `revision-tw-calendar-315` 與分支 `claude/revision-tw-calendar-315`（本機與遠端）。
+- 仍未做、仍未驗證（沿用下一節，沒有新的證據）：
+  - 修正還沒在任何安裝上運行；常駐迴圈的接線只有測試證據。
+  - 完整測試套件沒有跑（依規則需 Sam 同意）。
+  - 每日更新的同意範圍文字要不要補一句每天核對一次，仍待 Sam 決定。
+  - 下一節「未驗證」列的其餘各項（根因二的發生頻率、證交所端點午夜後是否穩定、`stored_calendar` 不檢查回應內容等）都沒有新的證據。
+- 驗證：本節只改文件。`.github/驗證計畫.json` 以目前 origin/main（`133ed7c6…`）為基底，只含一個文件案例（`tests.test_dist_scrub`，確認文件不含絕對使用者路徑），做法同 #313。
+
 ## 2026-12-24 每日核對官方年度開休市日曆，12 月起預載下一年度（跨年後每日更新不再無聲停擺）
 
 - 基底：`2769004cb790f90e0ff9850cfc4007f2ac3cc7e1`（origin/main，#314 的合併提交）；分支 `claude/tw-calendar-year-preload`。**未合併、未發布**；正式站與本機安裝仍在 `f3da5dbecb8ada7ee512fc27256150dbf22cf5eb`，兩邊資料庫都還沒有 2027 年度日曆。證據在 `AI-Workspace\docs\stock-terminal\tw-calendar-year-preload-20261224\`（不在 Git 內）。
