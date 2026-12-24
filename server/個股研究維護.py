@@ -16,6 +16,7 @@ import job_queue
 import signal_stats_pool as pool
 import stock_signals as ss
 from atomic_store import atomic_write_json, load_json
+from log_once import log_once
 import 每日個股留存 as daily
 from 台股交易參考 import session, instrument
 
@@ -75,7 +76,14 @@ def scheduled_update(day):
 def schedule_tick(current):
     """持久的每日三次時段；重新啟動也不重複無界外送。"""
     config = schedule_status()
-    if not config['enabled'] or session(current.date())['status'] != 'scheduled':
+    if not config['enabled']:
+        return False
+    today = session(current.date())
+    if today['status'] != 'scheduled':
+        if today['status'] == 'unknown':
+            # 未知不是休市：每日更新停在這裡時畫面只顯示等待，留下記錄才查得到原因。
+            log_once('stock-daily-calendar-unknown',
+                     '今日交易日曆未知，每日來源更新不執行：' + str(today.get('reason')), interval=3600)
         return False
     if current.hour >= 21:
         return False
@@ -135,6 +143,89 @@ def catch_up_tick(current):
         atomic_write_json(str(filename), attempts, backup=True)
         return True
     return False
+
+
+CALENDAR_RETRY_SECONDS = 3600
+NEXT_YEAR_RETRY_SECONDS = 6 * 3600
+
+
+def _recording(fetch, failures):
+    """包住來源函式：留下每個失敗來源的例外型別後照常拋出。
+
+    台股日線.calendar 會吞掉主端點的失敗改走備援，備援只列一個年度；不留下這一筆，
+    收據上的「年度不足」就分不出是主端點失敗還是官方尚未公布。"""
+    def call(url):
+        try:
+            return fetch(url)
+        except Exception as exc:
+            failures.append({'source': url.split('?')[0], 'error': type(exc).__name__})
+            raise
+    return call
+
+
+def calendar_tick(current, *, fetch=None):
+    """每個日曆日向 TWSE 核對一次年度開休市日曆：當年度，12 月起加上下一年度。
+
+    刻意不受交易日判斷限制，也不沿用 stored_calendar 的七日快取：
+    - schedule_tick 先確認今天是表定交易日才執行，而會自動寫入年度日曆的官方日線流程都排在那道檢查後面；
+      跨年後新年度沒有日曆，每日更新就無聲停擺，而且不會自己恢復。
+    - 台股交易參考.json 人工核對年度之後的年度，datastore.completed_daily_cutoff 只接受七日內核對過的年度
+      日曆；超過七日，當天的日線會被當成尚未完成而排除。每日核對才能讓它一直有效。
+    與每日來源更新同一個擁有者設定、同一個官方來源（台股日線.calendar／save_calendar）。
+    沒取得時當年度每小時重試（今天的日線匯入要靠它），下一年度每六小時重試（官方可能尚未公布）。"""
+    if not schedule_status()['enabled']:
+        return False
+    import 台股日線 as official
+    import 台股交易參考 as reference
+    database = Path(datastore.DB_PATH)
+    filename = database.parent / 'stock_daily_calendar.json'
+    today = current.date().isoformat()
+    years = [current.year] + ([current.year + 1] if current.month == 12 else [])
+    stored = load_json(str(filename), default={}, expected_type=dict)
+    receipt = {str(year): stored[str(year)] for year in years if isinstance(stored.get(str(year)), dict)}
+    refreshed = False
+    for year in years:
+        last = receipt.get(str(year), {})
+        # 重試間隔只在同一個日曆日內計算；換日後第一輪一律重新核對。
+        if last.get('day') == today:
+            if last.get('status') == 'completed':
+                continue
+            wait = CALENDAR_RETRY_SECONDS if year == current.year else NEXT_YEAR_RETRY_SECONDS
+            try:
+                elapsed = (current - datetime.fromisoformat(last['attemptedAt'])).total_seconds()
+            except (KeyError, TypeError, ValueError):
+                elapsed = wait
+            if 0 <= elapsed < wait:
+                continue
+        # 抓取當年度期間被停用，就不再替下一年度外送。
+        if year != current.year and not schedule_status()['enabled']:
+            break
+        # 先留下收據再外送：程序在抓取途中重啟，同一個日曆日內也不會在冷卻時間內重複請求。
+        entry = receipt[str(year)] = {'day': today, 'attemptedAt': current.isoformat(), 'status': 'reserved'}
+        atomic_write_json(str(filename), receipt, backup=True)
+        failures = []
+        try:
+            closed, opened = official.calendar(year, _recording(fetch or official.get_json, failures))
+            # 這兩種回應不拿來覆寫既有日曆：同一天既休市又交易，台股交易參考 與 completed_daily_cutoff 會整年拒用
+            # （交易日變成未知、當日日線不認定完成）；空的休市清單只有 completed_daily_cutoff 拒用，
+            # 其他讀取端會把假日當成交易日。
+            if not closed:
+                raise ValueError('官方年度休市清單是空的，保留既有日曆')
+            if closed & opened:
+                raise ValueError('官方年度開休市清單有同一天互相矛盾，保留既有日曆')
+            official.save_calendar(database, year, closed, opened)
+        except Exception as exc:
+            entry.update(status='failed', error=type(exc).__name__, reason=str(exc)[:200], sourceErrors=failures)
+            log_once('stock-daily-calendar-' + str(year), str(year) + ' 年官方開休市日曆未取得，'
+                     + ('一小時後再試' if year == current.year else '六小時後再試'), exc=exc)
+        else:
+            entry.update(status='completed', closed=len(closed), opened=len(opened))
+            # 台股交易參考 把「該年度沒有日曆」也快取一小時；清掉才不會在日曆到位後還判成未知。
+            # 該檔屬前瞻留存引擎版本的雜湊範圍，改它會切出新的觀察版本，所以由這裡清除。
+            reference._db_calendar_cache.pop(year, None)
+            refreshed = True
+        atomic_write_json(str(filename), receipt, backup=True)
+    return refreshed
 
 
 def paths():
@@ -345,6 +436,12 @@ def start_daemon():
     def loop():
         while True:
             current = datetime.now(ss._TZ['TW'])
+            # 年度日曆排最前面：缺口追補與每日排程都要先有日曆才判斷得出交易日。
+            try:
+                calendar_tick(current)
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception('官方年度開休市日曆檢查失敗')
             try:
                 report_tick(current)
             except Exception:
