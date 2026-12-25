@@ -2,7 +2,7 @@
   "project": "SamHuang68/AI_Stock",
   "schemaVersion": 1,
   "scope": "targeted",
-  "baseCommit": "525b2b1396ae260f68a30316a4c74b823027ad2f",
+  "baseCommit": "0cdff2f9b93cb9afcc257e72cb350acb9f6aff23",
   "documentation": [
     "docs/revision.md"
   ],
@@ -11,7 +11,7 @@
       "id": "文件不含絕對使用者路徑",
       "kind": "unittest",
       "timeoutSeconds": 600,
-      "reason": "補記 #319 的合併；由 test_dist_scrub 確認修訂紀錄不含絕對使用者路徑",
+      "reason": "補記 #319 的正式發布與 #320 的合併；由 test_dist_scrub 確認修訂紀錄不含絕對使用者路徑",
       "targets": [
         "tests.test_dist_scrub"
       ],
