@@ -1,3 +1,28 @@
+## 2026-12-25 補記 #319 的合併（main 在 `525b2b13`）
+
+- 基底：`525b2b1396ae260f68a30316a4c74b823027ad2f`（origin/main，#319 的合併提交）；分支 `claude/revision-adjusted-research-319`。補上下一節（#319）寫的時候還沒發生的合併；下一節是歷史段落，不改。**本節沒有程式變更，也沒有發布**：兩套安裝的程式仍是 `d54ffaee8114277c0c9327dd21d1e9b26f81abff`。證據在 `AI-Workspace\docs\stock-terminal\adjusted-research-skip-closed-20261225\`（不在 Git 內；`merge-319.log` 與兩份 CI 記錄 `ci-pr-51713171539.log`、`ci-main-51713874960.log`）。時間除另外標示外都是台北時間。
+- 授權：Sam 2026-12-25 對 #319 依序下達「推送並開 PR」「CI 通過後合併」「開補記 PR」。本 PR 的合併、兩個 PR 的清理與 #319 的發布都另需授權。
+- #319：一個提交 `601956a943790457cbe7dc34b730a2ef121cde48`，PR 開於 2026-12-25 02:57:17 UTC（台北 10:57:17）。合併提交 `525b2b1396ae260f68a30316a4c74b823027ad2f`，GitHub 記錄 2026-12-25 03:02:53 UTC（台北 11:02:53），以 merge commit 合併並用 `--match-head-commit` 鎖定 `601956a9…`；父提交是 `d41ccb21082389297ea15d6bf985112fdb46fe28` 與 `601956a9…`。合併前 main 沒有被推進，合併提交的內容樹（`757e7e5d1e6dc8135c000bd5114614ac8a6a8412`）與 `601956a9…` 相同，main 上的內容就是受測的那一份。合併當下三項檢查（test ubuntu-latest、test windows-latest、Cursor Approval Agent: Pull Request Router）皆為成功，`mergeStateStatus` 為 CLEAN，沒有開啟自動合併，遠端分支保留。帶入 main 的是 6 個檔案（611 行新增、24 行刪除）：`server/個股還原研究.py`、`tests/test_全檢資料邊界.py`、`tests/test_研究品質與留存.py`、`docs/revision.md`、`docs/個股研究品質與每日留存.md`、`.github/驗證計畫.json`。
+- 審查：PR 上**沒有任何第二方審查**。
+  - Codex 的自動審查沒有完成。PR 開啟後 Codex 機器人留下兩則留言（02:57:21 與 02:57:23 UTC）：一則是審查摘要，狀態為失敗（無法完成審查）；一則說明程式審查的用量已達上限。合併前唯讀查過：審查紀錄 0 筆、行內留言 0 則、一般留言只有這兩則；合併後再查，審查紀錄仍是 0 筆，一般留言仍只有這兩則。沒有重新觸發審查。
+  - `Cursor Approval Agent: Pull Request Router` 這項檢查顯示成功；它的內容沒有查看，不當作審查證據。
+  - 所以 #319 的審查只有下一節記的同供應商、隔離上下文的審查一輪，而且採納審查意見後的修改沒有再送審查。
+- CI 實際驗了什麼：
+  - PR 的 CI（run `51713171539`，Python 3.12）驗的是 PR 合併參照提交 `790f16097b5b9130024054dd362032380d75ea5a`（`601956a9…` 併入 `d41ccb21…`，內容樹同為 `757e7e5d…`）。ubuntu 與 windows 兩個工作裡，`.github/驗證計畫.json` 的兩個案例（「還原研究略過休市殘留列」「文件不含絕對使用者路徑」，共 21 個目標模組）都是 `EXECUTED` 且通過。
+  - main 的 push CI（run `51713874960`）對 `525b2b13…` 成功，兩個案例都是 `REUSE`（輸入未變，沿用，沒有重跑）。
+  - 這證明計畫內的目標模組在 CI 的 Linux 與 Windows 以 Python 3.12 通過；不代表完整套件通過，完整套件這次沒有跑。服務實際使用的 Python 3.14 只在本機跑過（見下一節）。
+  - 未定義名稱掃描：`tests.test_no_undefined_names` 在「還原研究略過休市殘留列」的目標內。下一節記的是本機沒有 pyflakes、靜態掃描那一項被跳過後另外補跑；CI 在執行案例之前已依 `requirements-ci.txt` 安裝 pyflakes 4.0.2。CI 記錄只印出各案例的決定與結果，沒有逐項測試數；靜態掃描在 CI 沒有被跳過，是由「那一項只在匯入不到 pyflakes 時才跳過」推得，沒有逐項核對 CI 的收據。
+- 發布狀態：**未發布**。2026-12-25 11:03 唯讀重查：Private Web 與本機 18432 的 `current` 收據都是 `d54ffaee8114277c0c9327dd21d1e9b26f81abff`，都**不含** #319 的修正；兩套服務的 `/health` 這次沒有查。要生效須走 stage → promote（授權與流程見共用規則 `0007`），由 Sam 決定時機。發布時要考慮的事沿用下一節：發布後到下一次樣本池重算之前，前瞻對照區的歷史側比率暫時不顯示；發布後要看的項目見下一節的「未驗證」。
+- 主工作樹：仍在 `c883ceef635489f9b5b6bd48c485a61427190448`，**沒有更新**，落後 main 十一個合併（#309、#310、#312、#313、#311、#314、#315、#316、#317、#318、#319）；`data/` 下的執行期修改與未追蹤檔原樣留著。本 PR 合併後會落後十二個；更新主工作樹需另外下令。
+- 其他 PR：2026-12-25 11:03 查詢時沒有其他開啟的 PR。
+- 清理（尚未做，等 Sam 要求）：#319 的 worktree `adjusted-research-skip-closed-days` 與分支 `claude/adjusted-research-skip-closed-days`（本機與遠端）；本節的 worktree `revision-adjusted-research-319` 與分支 `claude/revision-adjusted-research-319`（本機與遠端）。
+- 仍未做、仍未驗證（沿用下一節，沒有新的證據）：
+  - 修正還沒在任何安裝上運行；樣本池的整體重算沒有跑，畫面沒有看。
+  - 每日來源逐檔結果仍是依 12-24 的狀態檔推估。
+  - 完整測試套件沒有跑（依規則需 Sam 同意）。
+  - 採納審查意見後的修改沒有再送審查。
+- 驗證：本節只改文件。`.github/驗證計畫.json` 以目前 origin/main（`525b2b13…`）為基底，只含一個文件案例（`tests.test_dist_scrub`，確認文件不含絕對使用者路徑），做法同 #313。
+
 ## 2026-12-25 修正還原研究被休市日殘留列擋住（正式站完整還原 0／1,086 檔），並補記 #318 的合併與清理
 
 - 基底：`d41ccb21082389297ea15d6bf985112fdb46fe28`（origin/main，#318 的合併提交）；分支 `claude/adjusted-research-skip-closed-days`。程式只動 `server/個股還原研究.py`，測試動 `tests/test_全檢資料邊界.py` 與 `tests/test_研究品質與留存.py`，另在 `docs/個股研究品質與每日留存.md` 補一句規則。**本節的變更沒有發布**：兩套安裝的程式仍是 `d54ffaee8114277c0c9327dd21d1e9b26f81abff`。證據在 `AI-Workspace\docs\stock-terminal\adjusted-research-skip-closed-20261225\`（不在 Git 內）。時間除另外標示外都是台北時間。
