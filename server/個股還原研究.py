@@ -83,17 +83,21 @@ def refresh_snapshots(symbols, *, expected_day=None, deadline=None, previous_att
                                        and evidence.get(day, {}).get('priceVerified')):
                         quality_issues.append(day)
         issues = alignment_issues(bars, snapshot)
+        # 休市殘留列不代表本機已有該日的日線：起訖與「已到當日」只看實際核對的列。
+        residual = set(issues['skippedClosedDates'])
+        checked = [b for b in bars if b['date'] not in residual]
         quality_conflicts = [day for day, value in evidence.items() if any(value.get(k) for k in
             ('priceConflict', 'sourceConflict', 'ambiguousSession', 'invalidObservation', 'invalidReceipt'))]
         through = max((r['date'] for r in (snapshot or {}).get('rows', [])), default='')
         snapshot_start = min((r['date'] for r in (snapshot or {}).get('rows', [])), default='')
-        ready = bool(bars and issues['status'] == 'aligned' and not quality_conflicts and not quality_issues
-                     and (not expected_day or bars[-1]['date'] >= expected_day and through >= expected_day))
+        ready = bool(checked and issues['status'] == 'aligned' and not quality_conflicts and not quality_issues
+                     and (not expected_day or checked[-1]['date'] >= expected_day and through >= expected_day))
         return raw, {'status': 'completed' if ready else 'partial', 'alignment': issues,
                      'inputFingerprint': digest([raw, snapshot, evidence, sorted(quality_records), revisions]),
                      'qualityConflictDates': quality_conflicts, 'qualityIssueDates': quality_issues, 'sourceRevisions': revisions,
                      'sourceDate': through or None, 'sourceStart': snapshot_start or None,
-                     'barStart': bars[0]['date'] if bars else None, 'barDate': bars[-1]['date'] if bars else None}
+                     'barStart': checked[0]['date'] if checked else None,
+                     'barDate': checked[-1]['date'] if checked else None}
 
     def process(code):
         check_budget()
@@ -260,8 +264,24 @@ def _basis_match(bar, row, events):
     return None, []
 
 
-def adjusted_bars(bars, snapshot):
-    """完整且相容才接納，不能因缺日壓縮事件天數。"""
+def _closed_residual(bar, row, market):
+    """官方日曆確認休市、來源快照沒有該日、且零成交量的台股日線列是填充殘留，不是缺日。
+
+    缺來源列時才查交易日曆。有成交量或成交量未知的列，以及年度沒有官方日曆的週末（只能推定休市，
+    補行交易日可能落在週六），都不認定，維持原本的缺日判定。
+    """
+    if row is not None or market != 'TW' or bar.get('volume') != 0:
+        return False
+    from 台股交易參考 import calendar_covers, is_closed_day
+    return calendar_covers(bar['date'][:4]) and is_closed_day(bar['date'])
+
+
+def adjusted_bars(bars, snapshot, market='TW'):
+    """完整且相容才接納，不能因缺日壓縮事件天數。
+
+    本機日線留有休市殘留列（見 _closed_residual）時略過該列，輸出不含該日；開市日缺列仍整檔不接納。
+    來源快照有該日的列時照常逐日核對：相符就留在輸出，不符仍整檔不接納。
+    """
     values = {r['date']: r for r in (snapshot or {}).get('rows', [])}
     events = _split_events(snapshot)
     from 台股交易參考 import trading_status
@@ -270,6 +290,8 @@ def adjusted_bars(bars, snapshot):
     out = []
     for b in bars:
         r = values.get(b['date'])
+        if _closed_residual(b, r, market):
+            continue
         if not ss.complete_bar(b) or not r or _basis_match(b, r, events)[0] is None:
             return None
         # 本機舊日線可能尚未納入較新的分割；先驗證事件與原價，再直接轉到同一還原基準。
@@ -307,25 +329,31 @@ def adjusted_segments(bars, snapshot, sessions, market='TW'):
         for raw in parts:
             if len(raw) < ss.MIN_BARS:
                 continue
-            adjusted = adjusted_bars(raw, snapshot)
+            adjusted = adjusted_bars(raw, snapshot, market=market)
             if adjusted:
                 result.append({'raw': raw, 'adjusted': adjusted})
     return result
 
 
-def alignment_issues(bars, snapshot):
-    """保留未接納原因；來源取得成功不等於與既有原價相容。"""
+def alignment_issues(bars, snapshot, market='TW'):
+    """保留未接納原因；來源取得成功不等於與既有原價相容。
+
+    休市殘留列（見 _closed_residual）不算缺日，另列在 skippedClosedDates，不從回報中消失。
+    """
     if not snapshot:
-        return {'status': 'missing_snapshot', 'label': '尚無來源快照', 'missingDates': [], 'priceMismatches': []}
+        return {'status': 'missing_snapshot', 'label': '尚無來源快照', 'missingDates': [],
+                'skippedClosedDates': [], 'priceMismatches': []}
     from 台股交易參考 import instrument, references, trading_status
     lifecycle = instrument(snapshot.get('symbol'))
     invalid_dates = [b['date'] for b in bars if trading_status(snapshot.get('symbol'), b['date'])]
     values = {r['date']: r for r in snapshot.get('rows', [])}
     events = _split_events(snapshot)
-    missing, mismatches, conversions = [], [], {}
+    missing, mismatches, conversions, skipped_closed = [], [], {}, []
     for bar in bars:
         row = values.get(bar['date'])
-        if not row or not ss.complete_bar(bar):
+        if _closed_residual(bar, row, market):
+            skipped_closed.append(bar['date'])
+        elif not row or not ss.complete_bar(bar):
             missing.append(bar['date'])
         else:
             ratio, used = _basis_match(bar, row, events)
@@ -342,7 +370,7 @@ def alignment_issues(bars, snapshot):
                      ('來源缺日或與本機原價不一致' if missing or mismatches else '完整相容'),
             'invalidTradeDates': invalid_dates, 'instrument': lifecycle,
             'verifiedFindings': references().get('sourceFindings', {}).get(snapshot.get('symbol'), []),
-            'missingDates': missing, 'priceMismatches': mismatches,
+            'missingDates': missing, 'skippedClosedDates': skipped_closed, 'priceMismatches': mismatches,
             'basisConversions': list(conversions.values()),
             'fetchedAt': snapshot.get('fetchedAt'), 'source': snapshot.get('source')}
 
@@ -374,23 +402,28 @@ class Sensitivity:
 
     def add(self, symbol, bars, chips):
         snapshot = load_snapshot(self.connection, symbol, self.market)
-        adjusted = adjusted_bars(bars, snapshot)
+        adjusted = adjusted_bars(bars, snapshot, market=self.market)
         if not adjusted:
             self.missing.append(symbol)
-            self.missing_details.append({'symbol': symbol, **alignment_issues(bars, snapshot)})
+            self.missing_details.append({'symbol': symbol, **alignment_issues(bars, snapshot, market=self.market)})
             if self.partial is not None:
                 for part in adjusted_segments(bars, snapshot, self.positions, market=self.market):
                     self.partial.add(symbol, part['raw'], chips)
             return
-        self.covered.append({'symbol': symbol, 'from': bars[0]['date'], 'to': bars[-1]['date'],
+        alignment = alignment_issues(bars, snapshot, market=self.market)
+        # 起訖取實際接納的第一根與最後一根；被略過的休市殘留列另列在 skippedClosedDates。
+        self.covered.append({'symbol': symbol, 'from': adjusted[0]['date'], 'to': adjusted[-1]['date'],
                              'fetchedAt': snapshot['fetchedAt'],
-                             'basisConversions': alignment_issues(bars, snapshot)['basisConversions'],
+                             'basisConversions': alignment['basisConversions'],
+                             'skippedClosedDates': alignment['skippedClosedDates'],
                              'dividends': len(snapshot['events'].get('dividends') or {}),
                              'splits': len(snapshot['events'].get('splits') or {})})
         # 完整覆蓋亦可能有交易日缺口；原價與還原價必須用相同區段重新暖機。
         from 台股交易參考 import continuous_segments
         adjusted_by_date = {b['date']: b for b in adjusted}
-        parts = continuous_segments(symbol, bars, self.positions) if self.market == 'TW' else [bars]
+        # 只拿已接納的列切段：接納與切段各查一次交易日曆，結果即使不同，也不會取到沒有還原值的列。
+        accepted = [b for b in bars if b['date'] in adjusted_by_date]
+        parts = continuous_segments(symbol, accepted, self.positions) if self.market == 'TW' else [accepted]
         for part in parts:
             if len(part) >= ss.MIN_BARS:
                 self._add_continuous(part, [adjusted_by_date[b['date']] for b in part], chips)
@@ -427,7 +460,7 @@ class Sensitivity:
                     'costScenarios': [{'roundTripBps': cost, **summary([net_return(v, cost) for v in row['adjusted']])}
                                       for cost in COSTS]})
             signals.append({'signalId': spec['id'], 'label': spec['label'], 'horizons': horizons})
-        out = {'version': 'st-price-sensitivity/v3', 'covered': self.covered, 'missingSymbols': self.missing,
+        out = {'version': 'st-price-sensitivity/v4', 'covered': self.covered, 'missingSymbols': self.missing,
                 'missingDetails': self.missing_details,
                 'snapshotSymbols': len({r['symbol'] for r in self.covered}) + sum(d['status'] != 'missing_snapshot' for d in self.missing_details),
                 'coveredSymbols': len({r['symbol'] for r in self.covered}),
@@ -439,7 +472,9 @@ class Sensitivity:
                                 '公司行動只用於驗證本機與供應商的價格基準；逐日對得上才轉換，原始差異與來源快照仍保留。',
                                 '只分析完整覆蓋的股票；覆蓋不足不可外推全市場。',
                                 '供應商原價可能已處理股票分割；此處比較供應商 quote 與 adjclose，不重複套用分割。',
-                                '成本是 0／20／50／100 基點的假設；未模擬撮合、稅制、最低手續費與漲跌停成交。']}
+                                '成本是 0／20／50／100 基點的假設；未模擬撮合、稅制、最低手續費與漲跌停成交。',
+                                '官方日曆確認休市、來源沒有該日且成交量為零的本機日線列是填充殘留，不算缺日；'
+                                '日期列在 skippedClosedDates。有成交量的列，以及沒有官方日曆年度的週末，仍算缺日。']}
         if self.partial is not None:
             out['partial'] = self.partial.finish()
         else:

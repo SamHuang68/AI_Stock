@@ -151,6 +151,102 @@ class AdjustmentTests(unittest.TestCase):
         self.assertEqual(saved['fetchedAt'], 2)
         self.assertNotIn('2026-09-19', {row['date'] for row in saved['rows']})
 
+    def test_closed_day_filler_in_local_bars_no_longer_keeps_snapshot_partial(self):
+        """本機日線留有休市日填充列（2026-09-19 週六）、來源沒有該日：核對為完整相容，不再每輪停在 partial。"""
+        pack = self.snapshot_fixture(('2330',))
+        friday, saturday = pack['timestamps'][0] - 3 * 86400, pack['timestamps'][0] - 2 * 86400
+        with closing(sqlite3.connect(datastore.DB_PATH)) as conn, conn:
+            for ts, volume in ((friday, 1), (saturday, 0)):
+                conn.execute('INSERT INTO bars VALUES(?,?,?,?,?,?,?,?)', ('2330', 'TW', ts, 10, 10, 10, 10, volume))
+            stored = [tuple(row) for row in conn.execute("SELECT * FROM bars WHERE symbol='2330' ORDER BY ts")]
+        candidate = {**pack, 'timestamps': [friday] + pack['timestamps'], 'quoteClose': [10] * 5, 'adjclose': [9] * 5}
+        with patch.object(datastore, 'fetch_yahoo_daily', return_value=candidate):
+            out = adjusted.refresh_snapshots(['2330'], expected_day='2026-09-24')
+        result = out['results']['2330']
+        self.assertEqual((out['status'], result['status']), ('completed', 'completed'))
+        self.assertEqual((result['alignment']['missingDates'], result['alignment']['skippedClosedDates']),
+                         ([], ['2026-09-19']))
+        self.assertEqual((result['barStart'], result['barDate']), ('2026-09-18', '2026-09-24'))
+        self.assertTrue(result['savedSnapshot'])
+        with datastore.read_snapshot() as conn:
+            self.assertNotIn('2026-09-19', {row['date'] for row in adjusted.load_snapshot(conn, '2330')['rows']})
+            # 只改讀取端：本機日線（含殘留列）一列都沒被刪改。
+            self.assertEqual(len(stored), 6)
+            self.assertEqual([tuple(row) for row in conn.execute("SELECT * FROM bars WHERE symbol='2330' ORDER BY ts")],
+                             stored)
+        # 下一輪：已存快照與含填充列的日線完整相容，不再下載。
+        with patch.object(datastore, 'fetch_yahoo_daily', side_effect=AssertionError('完整相容不得重抓')):
+            again = adjusted.refresh_snapshots(['2330'], expected_day='2026-09-24', previous_results=out['results'])
+        self.assertEqual((again['status'], again['results']['2330']['reuseReason']), ('completed', '完整相容'))
+        # 開市日缺列仍是 partial：同一批日線，來源少了週一。
+        gap = {**candidate, 'timestamps': [friday] + pack['timestamps'][1:], 'quoteClose': [10] * 4, 'adjclose': [9] * 4,
+               'fetchedAt': 3}
+        adjusted.save_snapshot('2330', 'TW', gap)
+        with patch.object(datastore, 'fetch_yahoo_daily', return_value={**gap, 'fetchedAt': 4}):
+            broken = adjusted.refresh_snapshots(['2330'], expected_day='2026-09-24')
+        self.assertEqual(broken['results']['2330']['status'], 'partial')
+        self.assertEqual(broken['results']['2330']['alignment']['missingDates'], ['2026-09-21'])
+
+    def test_trailing_closed_day_filler_does_not_stand_in_for_the_expected_session(self):
+        """最後一列是休市殘留列（2026-09-25 中秋節）、本機少 09-24：不能因殘留列日期較晚就當成已到當日。"""
+        pack = self.snapshot_fixture(('2330',))
+        thursday, holiday = pack['timestamps'][3], pack['timestamps'][3] + 86400
+        with closing(sqlite3.connect(datastore.DB_PATH)) as conn, conn:
+            conn.execute("DELETE FROM bars WHERE symbol='2330' AND ts=?", (thursday,))
+            conn.execute('INSERT INTO bars VALUES(?,?,?,?,?,?,?,?)', ('2330', 'TW', holiday, 10, 10, 10, 10, 0))
+        adjusted.save_snapshot('2330', 'TW', pack)
+        # 已存快照到 09-24、逐日相符，但本機實際核對到的最後一根只到 09-23：仍是 partial，起訖不含殘留列。
+        with patch.object(datastore, 'fetch_yahoo_daily', return_value={**pack, 'fetchedAt': 3}) as fetch:
+            first = adjusted.refresh_snapshots(['2330'], expected_day='2026-09-24')['results']['2330']
+        self.assertEqual(fetch.call_count, 1)
+        self.assertEqual((first['status'], first['barStart'], first['barDate'], first['alignment']['status'],
+                          first['alignment']['skippedClosedDates']),
+                         ('partial', '2026-09-21', '2026-09-23', 'aligned', ['2026-09-25']))
+
+        def append(code, market, rows, **kwargs):
+            with closing(sqlite3.connect(datastore.DB_PATH)) as conn, conn:
+                conn.executemany('INSERT INTO bars VALUES(?,?,?,?,?,?,?,?)', [(code, market, *row) for row in rows])
+            return len(rows)
+
+        # 手動補資料（append_missing）要真的下載並補上 09-24，補完才算完成。
+        fresh = {**pack, 'rows': [(thursday, 10, 10, 10, 10, 1)], 'fetchedAt': 4}
+        with patch.object(datastore, 'fetch_yahoo_daily', return_value=fresh) as fetch, \
+                patch.object(datastore, 'upsert_bars', side_effect=append) as write:
+            out = adjusted.refresh_snapshots(['2330'], expected_day='2026-09-24', append_missing=True)
+        result = out['results']['2330']
+        self.assertEqual((fetch.call_count, [row[0] for row in write.call_args.args[2]]), (1, [thursday]))
+        self.assertEqual((result['appendedBars'], result['status'], result['barDate'],
+                          result['alignment']['skippedClosedDates']), (1, 'completed', '2026-09-24', ['2026-09-25']))
+
+    def test_leading_closed_day_filler_is_not_a_truncated_start(self):
+        """第一列是休市殘留列（2026-09-19 週六）、來源從 09-21 起：不算截短本機歷史；有成交量的列仍照舊拒絕。"""
+        pack = self.snapshot_fixture(('2330',))
+        saturday = pack['timestamps'][0] - 2 * 86400
+        with closing(sqlite3.connect(datastore.DB_PATH)) as conn, conn:
+            conn.execute('INSERT INTO bars VALUES(?,?,?,?,?,?,?,?)', ('2330', 'TW', saturday, 10, 10, 10, 10, 0))
+        with patch.object(datastore, 'fetch_yahoo_daily', return_value=pack):
+            result = adjusted.refresh_snapshots(['2330'], expected_day='2026-09-24')['results']['2330']
+        self.assertNotIn('rejectedSnapshot', result)
+        self.assertEqual((result['status'], result['savedSnapshot'], result['barStart'], result['sourceStart'],
+                          result['alignment']['skippedClosedDates']),
+                         ('completed', True, '2026-09-21', '2026-09-21', ['2026-09-19']))
+        with closing(sqlite3.connect(datastore.DB_PATH)) as conn, conn:
+            conn.execute("UPDATE bars SET volume=1 WHERE symbol='2330' AND ts=?", (saturday,))
+            conn.execute('DELETE FROM stock_adjustment_snapshots')
+        with patch.object(datastore, 'fetch_yahoo_daily', return_value={**pack, 'fetchedAt': 3}):
+            traded = adjusted.refresh_snapshots(['2330'], expected_day='2026-09-24')['results']['2330']
+        self.assertEqual((traded['status'], traded['savedSnapshot'], traded['barStart'],
+                          traded['rejectedSnapshot']['truncatedStart'], traded['alignment']['missingDates']),
+                         ('partial', False, '2026-09-19', True, ['2026-09-19']))
+        # 本機只剩殘留列：沒有可核對的日線，維持 partial、不存快照。
+        with closing(sqlite3.connect(datastore.DB_PATH)) as conn, conn:
+            conn.execute("DELETE FROM bars WHERE symbol='2330' AND ts<>?", (saturday,))
+            conn.execute("UPDATE bars SET volume=0 WHERE symbol='2330'")
+        with patch.object(datastore, 'fetch_yahoo_daily', return_value={**pack, 'fetchedAt': 4}):
+            only = adjusted.refresh_snapshots(['2330'], expected_day='2026-09-24')['results']['2330']
+        self.assertEqual((only['status'], only['savedSnapshot'], only['barStart'], only['barDate'],
+                          only['alignment']['skippedClosedDates']), ('partial', False, None, None, ['2026-09-19']))
+
     def test_new_internal_gap_or_truncated_start_cannot_replace_old_snapshot(self):
         pack = self.snapshot_fixture(('2330',))
         old = {**pack, 'timestamps': pack['timestamps'][:3], 'quoteClose': [10] * 3,
