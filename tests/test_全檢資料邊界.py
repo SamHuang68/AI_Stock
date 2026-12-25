@@ -76,6 +76,198 @@ class ResearchBoundaryTests(unittest.TestCase):
         tw_missing = adjusted.adjusted_segments(raw, missing, sessions, market='TW')
         self.assertEqual([p['raw'] for p in tw_missing], [bars[:cut - 1]])
 
+    def closure_filler_fixture(self):
+        """本機日線留有 2026-07-10 休市填充列（零量、沿用前一日價格），來源快照沒有該日。"""
+        bars = series(500)
+        cut = next(i for i, b in enumerate(bars) if b['date'] == '2026-07-13')
+        filler = {**bars[cut - 1], 'date': '2026-07-10', 'volume': 0}
+        raw = bars[:cut] + [filler] + bars[cut:]
+        snap = {'symbol': '2330', 'events': {}, 'fetchedAt': 1, 'source': '離線測試',
+                'rows': [dict(date=b['date'], rawClose=b['close'], adjClose=b['close'] * .9) for b in bars]}
+        return bars, raw, filler, snap
+
+    def test_closed_day_filler_without_source_row_keeps_whole_stock_aligned_only_for_tw(self):
+        bars, raw, filler, snap = self.closure_filler_fixture()
+        whole = adjusted.adjusted_bars(raw, snap)
+        self.assertEqual([b['date'] for b in whole], [b['date'] for b in bars])
+        self.assertEqual(whole, adjusted.adjusted_bars(bars, snap))
+        proof = adjusted.alignment_issues(raw, snap)
+        self.assertEqual((proof['status'], proof['label'], proof['missingDates'], proof['skippedClosedDates']),
+                         ('aligned', '完整相容', [], ['2026-07-10']))
+        self.assertEqual(adjusted.alignment_issues(bars, snap)['skippedClosedDates'], [])
+        # 同一天若屬美股正常交易日，缺少來源列仍是缺日，不套台股休市。
+        us = {**snap, 'symbol': 'AAPL'}
+        self.assertIsNone(adjusted.adjusted_bars(raw, us, market='US'))
+        us_proof = adjusted.alignment_issues(raw, us, market='US')
+        self.assertEqual((us_proof['status'], us_proof['missingDates'], us_proof['skippedClosedDates']),
+                         ('incompatible', ['2026-07-10'], []))
+        # 來源快照有該休市日的列時照常逐日核對：價格不符仍判不相容，不因休市而放行。
+        mismatch = {**snap, 'rows': snap['rows'] + [dict(date='2026-07-10', rawClose=filler['close'] * 2, adjClose=1)]}
+        self.assertIsNone(adjusted.adjusted_bars(raw, mismatch))
+        mismatch_proof = adjusted.alignment_issues(raw, mismatch)
+        self.assertEqual(([m['date'] for m in mismatch_proof['priceMismatches']], mismatch_proof['skippedClosedDates']),
+                         (['2026-07-10'], []))
+        # 來源快照有該休市日且價格相符的列時，該列留在輸出，不列為略過。
+        match = {**snap, 'rows': snap['rows'] + [dict(date='2026-07-10', rawClose=filler['close'],
+                                                    adjClose=filler['close'] * .9)]}
+        self.assertEqual([b['date'] for b in adjusted.adjusted_bars(raw, match)], [b['date'] for b in raw])
+        match_proof = adjusted.alignment_issues(raw, match)
+        self.assertEqual((match_proof['status'], match_proof['skippedClosedDates']), ('aligned', []))
+
+    def test_true_missing_session_beside_closed_filler_still_rejects_whole_stock(self):
+        bars, raw, _, snap = self.closure_filler_fixture()
+        missing = {**snap, 'rows': [r for r in snap['rows'] if r['date'] != '2026-07-09']}
+        self.assertIsNone(adjusted.adjusted_bars(raw, missing))
+        proof = adjusted.alignment_issues(raw, missing)
+        self.assertEqual((proof['status'], proof['missingDates'], proof['skippedClosedDates']),
+                         ('incompatible', ['2026-07-09'], ['2026-07-10']))
+        # 欄位不完整的開市日列仍是缺日；只有休市日且來源沒有該日才略過。
+        broken = [{**b, 'volume': None} if b['date'] == '2026-07-09' else b for b in raw]
+        self.assertIsNone(adjusted.adjusted_bars(broken, snap))
+        self.assertEqual(adjusted.alignment_issues(broken, snap)['missingDates'], ['2026-07-09'])
+        # 年度日曆未涵蓋（狀態未知）的平日不能當成休市：零量列來源缺列仍是缺日。
+        unknown = next(b['date'] for b in bars if reference.session(b['date'])['status'] == 'unknown')
+        uncovered = {**snap, 'rows': [r for r in snap['rows'] if r['date'] != unknown]}
+        quiet = [{**b, 'volume': 0} if b['date'] == unknown else b for b in raw]
+        self.assertIsNone(adjusted.adjusted_bars(quiet, uncovered))
+        self.assertEqual(adjusted.alignment_issues(quiet, uncovered)['missingDates'], [unknown])
+        # 年度沒有官方日曆時，週末只是推定休市（補行交易日可能落在週六）：零量列來源缺列仍是缺日。
+        friday = next(b for b in bars if b['date'].startswith('2025') and date.fromisoformat(b['date']).weekday() == 4)
+        saturday = (date.fromisoformat(friday['date']) + timedelta(days=1)).isoformat()
+        self.assertEqual((reference.session(saturday)['status'], reference.calendar_covers(saturday[:4])),
+                         ('closed', False))
+        presumed = sorted(raw + [{**friday, 'date': saturday, 'volume': 0}], key=lambda b: b['date'])
+        self.assertIsNone(adjusted.adjusted_bars(presumed, snap))
+        presumed_proof = adjusted.alignment_issues(presumed, snap)
+        self.assertEqual((presumed_proof['missingDates'], presumed_proof['skippedClosedDates']),
+                         ([saturday], ['2026-07-10']))
+        # 休市日的列有成交量或成交量未知就不是填充殘留：來源缺列仍是缺日。
+        for volume in (1000, None):
+            traded = [{**b, 'volume': volume} if b['date'] == '2026-07-10' else b for b in raw]
+            self.assertIsNone(adjusted.adjusted_bars(traded, snap))
+            traded_proof = adjusted.alignment_issues(traded, snap)
+            self.assertEqual((traded_proof['missingDates'], traded_proof['skippedClosedDates']), (['2026-07-10'], []))
+
+    def test_closed_day_filler_follows_receipts_and_later_year_official_calendar(self):
+        """臨時休市（實際成交日收據）與 JSON 年度之後的資料庫官方日曆都算官方確認；沒有年度日曆就不認定。"""
+        bars, _, _, snap = self.closure_filler_fixture()
+        day = '2026-08-12'
+        self.assertEqual(reference.session(day)['status'], 'scheduled')
+        raw = [{**b, 'volume': 0} if b['date'] == day else b for b in bars]
+        source = {**snap, 'rows': [r for r in snap['rows'] if r['date'] != day]}
+        self.assertIsNone(adjusted.adjusted_bars(raw, source))
+        self.assertEqual(adjusted.alignment_issues(raw, source)['missingDates'], [day])
+        august = {b['date'] for b in bars if b['date'].startswith('2026-08')} - {day}
+        with patch.object(reference, '_actual_session_months', return_value={'2026-08': ('2026-08-31', august)}):
+            self.assertEqual(reference.session(day)['source'], reference.ACTUAL_SESSION_SOURCE)
+            self.assertEqual([b['date'] for b in adjusted.adjusted_bars(raw, source)],
+                             [b['date'] for b in bars if b['date'] != day])
+            proof = adjusted.alignment_issues(raw, source)
+        self.assertEqual((proof['status'], proof['missingDates'], proof['skippedClosedDates']), ('aligned', [], [day]))
+        # 2027-01-06（週三）由資料庫官方日曆列為休市、01-09 是週六；兩列都零量、來源沒有。
+        later = [dict(date=d, open=10, high=10, low=10, close=10, volume=v) for d, v in
+                 (('2027-01-04', 1), ('2027-01-05', 1), ('2027-01-06', 0), ('2027-01-07', 1), ('2027-01-09', 0))]
+        later_snap = {'symbol': '2330', 'events': {}, 'fetchedAt': 1, 'source': '離線測試',
+                      'rows': [dict(date=b['date'], rawClose=10, adjClose=9) for b in later if b['volume']]}
+        official = (frozenset({date(2027, 1, 6)}), frozenset())
+        with patch.object(reference, '_actual_session_months', return_value=None), \
+                patch.object(reference, '_db_calendar', side_effect=lambda year: official if year == 2027 else None):
+            self.assertEqual([b['date'] for b in adjusted.adjusted_bars(later, later_snap)],
+                             ['2027-01-04', '2027-01-05', '2027-01-07'])
+            self.assertEqual(adjusted.alignment_issues(later, later_snap)['skippedClosedDates'],
+                             ['2027-01-06', '2027-01-09'])
+        with patch.object(reference, '_actual_session_months', return_value=None), \
+                patch.object(reference, '_db_calendar', return_value=None):
+            self.assertIsNone(adjusted.adjusted_bars(later, later_snap))
+            no_calendar = adjusted.alignment_issues(later, later_snap)
+        self.assertEqual((no_calendar['missingDates'], no_calendar['skippedClosedDates']),
+                         (['2027-01-06', '2027-01-09'], []))
+
+    def test_closed_day_filler_inside_suspension_is_still_an_invalid_trade_date(self):
+        """停止交易期間內的休市殘留列仍依停止交易處理：整檔不接納，原因照實列出。"""
+        bars = [b for b in series(500) if b['date'] <= '2026-09-16']
+        raw = bars + [{**bars[-1], 'date': '2026-09-25', 'volume': 0}]
+        snap = {'symbol': '1441', 'events': {}, 'fetchedAt': 1, 'source': '離線測試',
+                'rows': [dict(date=b['date'], rawClose=b['close'], adjClose=b['close']) for b in bars]}
+        self.assertEqual(reference.session('2026-09-25')['status'], 'closed')
+        self.assertEqual(len(adjusted.adjusted_bars(bars, snap)), len(bars))
+        self.assertIsNone(adjusted.adjusted_bars(raw, snap))
+        proof = adjusted.alignment_issues(raw, snap)
+        self.assertEqual((proof['status'], proof['invalidTradeDates'], proof['missingDates'], proof['skippedClosedDates']),
+                         ('incompatible', ['2026-09-25'], [], ['2026-09-25']))
+
+    def test_closed_day_filler_without_snapshot_or_without_real_bars_is_not_coverage(self):
+        bars, raw, filler, snap = self.closure_filler_fixture()
+        self.assertIsNone(adjusted.adjusted_bars(raw, None))
+        self.assertEqual(adjusted.alignment_issues(raw, None),
+                         {'status': 'missing_snapshot', 'label': '尚無來源快照', 'missingDates': [],
+                          'skippedClosedDates': [], 'priceMismatches': []})
+        # 只有殘留列：沒有可接納的日線，不能列為完整覆蓋。
+        self.assertEqual(adjusted.adjusted_bars([filler], snap), [])
+        with patch.object(adjusted, 'load_snapshot', return_value=snap):
+            only = adjusted.Sensitivity(None, [b['date'] for b in bars])
+            only.add('2330', [filler], [])
+        report = only.finish()
+        self.assertEqual((report['coveredSymbols'], report['missingSymbols']), (0, ['2330']))
+        self.assertEqual(report['missingDetails'][0]['skippedClosedDates'], ['2026-07-10'])
+
+    def test_closed_day_filler_counts_as_complete_adjusted_coverage(self):
+        bars, raw, _, snap = self.closure_filler_fixture()
+        sessions = [b['date'] for b in bars]
+        with patch.object(adjusted, 'load_snapshot', return_value=snap):
+            actual = adjusted.Sensitivity(None, sessions)
+            actual.add('2330', raw, [])
+            expected = adjusted.Sensitivity(None, sessions)
+            expected.add('2330', bars, [])
+        self.assertEqual(actual.rows, expected.rows)
+        self.assertGreater(sum(row['adjustedEvents'] for hz in actual.rows.values() for row in hz.values()), 0)
+        report = actual.finish()
+        self.assertEqual((report['version'], report['coveredSymbols'], report['missingSymbols'],
+                          report['partial']['coveredSymbols']), ('st-price-sensitivity/v4', 1, [], 0))
+        covered = report['covered'][0]
+        self.assertEqual((covered['from'], covered['to'], covered['skippedClosedDates']),
+                         (bars[0]['date'], bars[-1]['date'], ['2026-07-10']))
+        self.assertEqual(expected.finish()['covered'][0]['skippedClosedDates'], [])
+        # 殘留列在頭尾時，涵蓋起訖取實際接納的日線，不把休市日當成起點或終點。
+        # 只有官方日曆已涵蓋的年度才認定，所以取 2026 年的區段：頭是元旦、尾是最後一根之後的週六。
+        recent = [b for b in bars if b['date'] >= '2026-01-01']
+        ends = ([{**recent[0], 'date': '2026-01-01', 'volume': 0}] + recent
+                + [{**recent[-1], 'date': '2026-10-03', 'volume': 0}])
+        self.assertEqual((recent[0]['date'], recent[-1]['date']), ('2026-01-02', '2026-09-29'))
+        with patch.object(adjusted, 'load_snapshot', return_value=snap):
+            plain = adjusted.Sensitivity(None, sessions)
+            plain.add('2330', recent, [])
+            edge = adjusted.Sensitivity(None, sessions)
+            edge.add('2330', ends, [])
+        self.assertEqual(edge.rows, plain.rows)
+        self.assertGreater(sum(row['rawEvents'] for hz in edge.rows.values() for row in hz.values()), 0)
+        edge_row = edge.finish()['covered'][0]
+        self.assertEqual((edge_row['from'], edge_row['to'], edge_row['skippedClosedDates']),
+                         ('2026-01-02', '2026-09-29', ['2026-01-01', '2026-10-03']))
+        # 接納與切段各查一次交易日曆；兩次結果不同時（例如快取在中間更新），切段只用已接納的列，
+        # 不會取到沒有還原值的列，結果等同本機沒有那一列。
+        day = '2026-08-12'
+        zero = [{**b, 'volume': 0} if b['date'] == day else b for b in bars]
+        source = {**snap, 'rows': [r for r in snap['rows'] if r['date'] != day]}
+        calendar_closed = reference.is_closed_day
+        with patch.object(adjusted, 'load_snapshot', return_value=source):
+            gap = adjusted.Sensitivity(None, sessions)
+            gap.add('2330', [b for b in bars if b['date'] != day], [])
+            with patch.object(reference, 'is_closed_day', side_effect=lambda d: d == day or calendar_closed(d)):
+                flipped = adjusted.Sensitivity(None, sessions)
+                flipped.add('2330', zero, [])
+        self.assertEqual(flipped.rows, gap.rows)
+        self.assertEqual((flipped.finish()['coveredSymbols'], flipped.covered[0]['skippedClosedDates']), (1, [day]))
+        # 非台股不套台股休市：同一批日線仍是整檔未接納，缺日照實列出。
+        us = {**snap, 'symbol': 'AAPL'}
+        with patch.object(adjusted, 'load_snapshot', return_value=us):
+            foreign = adjusted.Sensitivity(None, [b['date'] for b in raw], 'US')
+            foreign.add('AAPL', raw, [])
+        foreign_report = foreign.finish()
+        self.assertEqual(foreign_report['coveredSymbols'], 0)
+        self.assertEqual((foreign_report['missingDetails'][0]['missingDates'],
+                          foreign_report['missingDetails'][0]['skippedClosedDates']), (['2026-07-10'], []))
+
     def test_gap_resets_indicators_before_events_and_matches_separate_studies(self):
         bars = series(500)
         benchmark = [{**b, 'open': 100+i, 'high': 101+i, 'low': 99+i, 'close': 100+i} for i, b in enumerate(bars)]
