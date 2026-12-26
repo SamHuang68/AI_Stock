@@ -1,3 +1,35 @@
+## 2026-12-27 補記 #322 前瞻帳本大盤共用列的合併與正式發布（Private Web 與本機 18432 在 `eb3e0ce3`）
+
+- 基底：`eb3e0ce337beb1b44c725c631f5547f587267186`（origin/main，#322 的合併提交）；分支 `claude/revision-release-322`。補上下面一節（#322）留下的「未發布」與它自己的合併；歷史段落不改。**本節沒有程式變更。** 證據在 `AI-Workspace\docs\stock-terminal\release-eb3e0ce3\`（不在 Git 內）。時間除另外標示外都是台北時間，日期除另外標示外都是 2026-12-27。
+- 授權：Sam 對 #322 下達「CI 通過後合併」；合併後下達「發布」；發布回報之後再下達「開補記 PR」。發布範圍與前幾次相同：Private Web 的 stage → 停止 → 備份 → promote → 啟動 → 驗證，再把本機 18432 同步到同一版。WaveDeck 與主工作樹不在範圍，都沒有動。本 PR 的合併與清理另需授權。
+- #322 的合併：一個提交 `f770c33d595e1672a65cccb93e861211f04965e7`，PR 開於 2026-12-26 14:07:16 UTC（台北 22:07:16）。合併提交 `eb3e0ce3…`，GitHub 記錄 14:44:59 UTC（台北 22:44:59），以 merge commit 合併並用 `--match-head-commit` 鎖定 `f770c33d…`；父提交是 `022948c45b48ba6604110771a18d453e7dd31165` 與 `f770c33d…`，內容樹（`5019d5003ae2b78170bd7d7d8f7b44ab3db721ae`）與 `f770c33d…` 相同。合併前三項檢查（test ubuntu-latest 與 test windows-latest，run `51958799503`；Cursor Approval Agent: Pull Request Router）皆為成功，兩個案例在兩個平台都是 `EXECUTED`。main 的 push CI（run `51963135753`）成功，案例是 `REUSE`。沒有開啟自動合併，遠端分支保留。帶入 7 個檔案（514 行新增、9 行刪除）。
+- 審查：Codex 對 `f770c33d…` 的自動程式碼審查已完成，沒有發現問題；它的安全審查沒有執行。這是 #322 第一份不同供應商的審查，PR 上沒有人工審查紀錄。
+- 發布目標與範圍：目標 `eb3e0ce3…`，前一版 `0cdff2f9b93cb9afcc257e72cb350acb9f6aff23`。前一版到目標是 #321、#322 兩個合併，動 7 個檔案（564 行新增、9 行刪除），**對執行有影響的是 `server/每日個股留存.py`、`server/前瞻成熟診斷.py`、`server/個股前瞻對照.py`**；其餘是測試 1 個、文件 2 個與 `.github/驗證計畫.json`。沒有前端檔案變更。發布工具也沒有變更（`scripts/` 與 `server/daemon_lock.py` 沒有差異），所以沒有做暫存根（`--install-root`）預演。
+- 驗證計畫與 stage：以前一版為基底，把兩個合併提交上的計畫聯集成一份（2 個案例：前瞻帳本大盤只存一份、文件不含絕對使用者路徑），`變更驗證.py --check` 顯示 7 個變更檔全部涵蓋。stage 00:04:58～00:06:54，結束碼 0，manifest 為 `commit=eb3e0ce3…`、`tests=passed`、817 個檔案；兩個案例的收據都是 `EXECUTED`、結束碼 0，分別執行 178、12 項測試，第一個案例有 1 項跳過（pyflakes 未安裝的靜態掃描）。跳過的那一項已在 stage 期間用既有的 pyflakes 套件對目標提交補跑，該模組 2 項測試都通過（`undefined-names-scan.log`）。
+- 預檢：`PREFLIGHT-OK`（00:07:11）。`expected-databases.json` 的 `sourceCommit` 已改成前一版 SHA。兩套 `update_jobs` 都沒有執行中或排隊的工作；整機 CPU 取樣約 30～60%。
+- 正式執行（00:07:35 開始，00:19:10 完成，結束碼 0）：停止 00:07:53、備份 14 個 SQLite（7,509,372,928 bytes，約 7.0 GiB；00:13:50 完成，14 筆都驗證通過）、發布前逐表核對 00:16:02、promote 00:16:26、資料保留核對 00:16:42、發布後逐表核對 00:18:47、要求啟動 00:18:55、後端 `backend_ready` 00:19:03、host 日誌的 `ready` 00:19:04。**正式站停機 11 分 11 秒（00:07:53～00:19:04），當天休市。** 446 個資料檔全部保留（`allPreserved: true`），排程定義不變；發布前後的逐表核對都通過，`allDatabaseSchemasAndValuesUnchanged` 為 true，行情 1,611,281 筆不變。`priority_watch.ps1` 只把這次發布自己啟動的 Python 步驟調成 High（`priority-adjust.log`）。
+- 發布後驗證（正式站）：`current` 收據與後端 `/health/live` 的 `runtimeCommit` 都是 `eb3e0ce3…`，閘道健康，`started-version.json` 的 `codeProof.allMatched` 為 true；新的 supervisor 是 PID 40208，其下各一個後端（85104）與閘道（58044）；沒有殘留的 transition 檔。未登入請求（不帶任何 token）對閘道 `/`、`/health/live`、`/stock-signals/research/status` 都回 401。01:38 再查，兩套的 `/health/live` 仍回 `eb3e0ce3…`。
+- 本機 18432：00:19:28 以 WMI 啟動包裝腳本執行既有的 `local_restart.ps1`，00:23:15 結束，結束碼 0，這次沒有逾時錯誤。同步前另做了一份本機資料備份。`needsSync=false`；新程序 PID 44240（00:23:09 建立）與 `local_process.json` 收據一致，18432 只有這一個監聽者、位址 127.0.0.1，不在工具所在的 job 內。本機停機落在 00:19:28～00:23:15 之間（舊程序停止的確切時間沒有記錄）。
+- 安裝檔核對：兩套的三個修正檔，加上 `server/個股還原研究.py`、`server/個股訊號研究.py`、`server/signal_stats_pool.py`，位元組與 Git 中該提交的內容、manifest 記錄的雜湊都相同（`verify-installed-*.json`）。
+- **觀察版本切換**（#322 一節預告過）：規則版本由 `3e3e4817f49dc5fee5c6d8737348e4ade4afba6be911e7e9aff88ed5f888e681` 換成 `c6ae6fd86462467aaff6d4109961dfbfaf82f9e234100fae1c966b8fdae5d517`，兩套相同。切換落在休市日，舊版本沒有再多累積一天。帳本七張表的筆數在發布前後（到樣本池重算之後）都相同：正式站 1,792.1 MB、事件 5,095 筆；本機 826.7 MB、事件 1,191 筆。
+- 歷史側比率暫停與樣本池重算（同樣預告過）：
+  - 樣本池快取記的規則版本與新版不符，比率要等重算才恢復。發布前本機（00:05）`historicalVerified` 為 true；新版啟動後、重算前（00:24）為 false，120 格全部是 `unverified_version`。正式站沒有在重算前查這一項，只確認了快取裡仍是舊的規則版本。
+  - 處置與 #319 發布時相同：在兩套各送一次既有的手動重算入口（對後端 loopback 的 `POST /stock-signals/pooled/refresh`，只用本機資料、不帶任何角色標頭）。**這一步 Sam 沒有另外指示**，是執行者判斷屬於發布驗收，發布回報裡有列出。正式站 00:19:29 送出、00:25:46 快取寫入；本機 00:24:43 送出、00:32:37 快取寫入。
+  - 結果：兩套的 `historicalVerified` 都是 true，快取的規則版本等於執行中的 `c6ae6fd8…`；目前規則版本的歷史側 30 格都是 `ok`，較舊的規則版本（正式站 270 格、本機 90 格）仍是 `unverified_version`，依設計不顯示。比率不顯示的時間，服務啟動後算起正式站約 7 分鐘、本機約 9 分鐘。
+  - 兩套的工作紀錄各多一筆 `timed_out`：佇列期限 300 秒，重算實際花了 6 分 17 秒（正式站）與 7 分 54 秒（本機），工作有做完、快取有寫入。期限是既有設定，這次沒有改。
+  - #319 的還原研究結果沒有退步：完整還原仍是正式站 975 檔、本機 806 檔（各共 1,086 檔）。
+- **未驗證**：
+  - **新程式還沒有在安裝的帳本上實際留存過一次**：`daily_benchmarks` 表要到下一次留存才會補建，兩套目前都沒有這張表。#322 的驗收標準（單日帳本增量低於 35 MB）要等 2026-12-28 晚間留存之後，對照 `ledger-before-*.json`、`ledger-after-*.json` 才能判定。每個交易日少寫約 130 MB 目前仍是重演的結果。
+  - #319 遺留的兩項也要等 12-28：每日來源的逐檔結果，以及結尾的自動重算是否照常完成。
+  - 畫面沒有看（正式站需要登入；本次沒有前端變更），核對的是同一支查詢的回應。遠端 HTTPS 冒煙測試與 Owner／Reader 權限沒有做（需要 token）。完整測試套件沒有跑。
+  - 停機約 11 分鐘期間正式站的即時更新是否留下缺口，沒有檢查（當天休市）。
+- 主工作樹：仍在 `c883ceef635489f9b5b6bd48c485a61427190448`，**沒有更新**，落後 main 十四個合併（#309、#310、#312、#313、#311、#314～#322）；`data/` 下的執行期修改與未追蹤檔原樣留著。更新主工作樹需另外下令。
+- 清理（尚未做，等 Sam 要求）：
+  - worktree：`ledger-shared-benchmark`、`release-eb3e0ce3`（detached）與本節的 `revision-release-322`。
+  - 分支（本機與遠端）：`claude/ledger-shared-benchmark` 與本節的 `claude/revision-release-322`。
+  - 安裝根裡沒用到的 stage `releases\29d66acb01a3`（2026-12-22 留下的）。這次發布新增的正式站資料庫備份（約 7.0 GiB）與本機同步備份，依既有做法保留。
+- 驗證：本節只改文件。`.github/驗證計畫.json` 以目前 origin/main（`eb3e0ce3…`）為基底，只含一個文件案例（`tests.test_dist_scrub`，確認文件不含絕對使用者路徑），做法同 #321。
+
 ## 2026-12-26 前瞻帳本的大盤日線每份內容只存一列（每個交易日少寫約 130 MB），並補記 #321 的合併與清理
 
 - 基底：`022948c45b48ba6604110771a18d453e7dd31165`（origin/main，#321 的合併提交）；分支 `claude/ledger-shared-benchmark`。程式動 `server/每日個股留存.py`、`server/前瞻成熟診斷.py`、`server/個股前瞻對照.py`，新增 `tests/test_ledger_shared_benchmark.py`，並在 `docs/個股資料與留存解方.md` 補一段。**本節的變更沒有發布**：兩套安裝的程式仍是 `0cdff2f9b93cb9afcc257e72cb350acb9f6aff23`。證據在 `AI-Workspace\docs\stock-terminal\ledger-shared-benchmark-20261226\`（不在 Git 內）。時間除另外標示外都是台北時間。
