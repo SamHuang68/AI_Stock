@@ -128,6 +128,21 @@ class ReportTests(unittest.TestCase):
             self.assertIn('coverage', old_failure)
             self.assertEqual(path.read_bytes(), original)
 
+    def test_loading_older_reports_does_not_recheck_the_ledger(self):
+        import 前瞻成熟診斷 as diagnostics
+        with tempfile.TemporaryDirectory() as tmp, patch.object(maintenance.datastore, 'DB_PATH', str(Path(tmp) / 'market.db')), \
+                patch.object(diagnostics, 'read_diagnostics', side_effect=AssertionError('不得重驗帳本')), \
+                patch.object(maintenance, 'inventory', side_effect=AssertionError('不得重讀行情')):
+            for i in range(25):
+                reports.save_report(maintenance.report_path(), build(now=NOW + timedelta(days=i)))
+            first = reports.read_reports(maintenance.report_path())
+            page = maintenance.status(first['nextBefore'])['evidenceReports']
+            self.assertEqual(len(page['history']), 5)
+            self.assertIsNone(page['nextBefore'])
+            self.assertFalse({r['id'] for r in page['history']} & {r['id'] for r in first['history']})
+            with self.assertRaisesRegex(AssertionError, '不得重驗帳本'):
+                maintenance.status()
+
     def test_refresh_failure_is_saved_and_report_job_fails(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(maintenance.datastore, 'DB_PATH', str(Path(tmp) / 'market.db')), \
                 patch.object(maintenance.pool, 'refresh', side_effect=RuntimeError('失敗')), \

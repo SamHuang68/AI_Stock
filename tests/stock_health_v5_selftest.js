@@ -291,6 +291,31 @@ async function researchErrorsStayWithTheirCard() {
   }
 }
 
+// 對照讀取失敗時，只有 401／403 才說是權限問題；逾時要讓使用者看得出是逾時。
+async function comparisonErrorsSayWhatHappened() {
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  for (const value of [
+    {error:Object.assign(new Error('HTTP 403'), {status:403}), text:'對照讀取失敗（需擁有者權限）：HTTP 403'},
+    {error:Object.assign(new Error('讀取逾時，請重試'), {name:'TimeoutError'}), text:'對照讀取失敗：讀取逾時，請重試'},
+    {error:Object.assign(new Error('aborted'), {name:'AbortError'}), text:'對照讀取失敗（讀取逾時或已中止）：aborted'},
+    {error:Object.assign(new Error('HTTP 500'), {status:500}), text:'對照讀取失敗：HTTP 500'}
+  ]) {
+    const children = [];
+    const host = { appendChild(node) { children.push(node); },
+      querySelector(key) { return children.find(node => key.includes(node.key)) || null; } };
+    const scope = { ...sandbox, AppKernel: { api: { getJson: () => Promise.reject(value.error) } },
+      document: { ...sandbox.document, createElement: () => ({ setAttribute(key) { this.key = key; } }) } };
+    scope.window = scope;
+    vm.createContext(scope);
+    vm.runInContext(source.replace('renderInto: renderInto,', 'bindCardForTest: bindCard, renderInto: renderInto,'), scope);
+    const box = { isConnected:true, open:true, querySelector: () => host, addEventListener(type, fn) { this.toggle = fn; } };
+    scope.StockHealthV5.bindCardForTest({ querySelector: key => key === '#sh5-comparison' ? box : null, querySelectorAll: () => [] }, {});
+    box.toggle(); await flush();
+    ok(children[0].textContent === value.text && typeof children[1].onclick === 'function' && children[1].disabled === false,
+      '對照錯誤分類正確並保留重試：' + value.text);
+  }
+}
+
 (async function pollingKeepsReadingState() {
   let poll, toggle, writes = 0;
   let status = { evidenceReports: { running: true }, observations:{diagnostics:diagnosed}, sourceRevisions: {count:1790, symbols:13},
@@ -323,5 +348,6 @@ async function researchErrorsStayWithTheirCard() {
   await buttons['#sh5-research-status'].onclick({ type: 'click' });
   ok(writes === 3, '使用者明確更新狀態仍會重新渲染');
   await researchErrorsStayWithTheirCard();
+  await comparisonErrorsSayWhatHappened();
   console.log('\nstock_health_v5_selftest PASSED');
 })().catch(error => { console.error(error); process.exitCode = 1; });

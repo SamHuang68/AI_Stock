@@ -675,6 +675,12 @@
       .catch(function () { return null; });
   }
 
+  // 權限不足、逾時與其他錯誤分開說明，避免把讀取太慢誤認成沒有權限。
+  function readFailure(label, e) {
+    return label + (e && (e.status === 401 || e.status === 403) ? '（需擁有者權限）' :
+      e && e.name === 'AbortError' ? '（讀取逾時或已中止）' : '') + '：' + (e && e.message ? e.message : '連線錯誤');
+  }
+
   function bindCard(el, d) {
     var comparisonBox = el.querySelector('#sh5-comparison');
     if (comparisonBox) {
@@ -693,7 +699,7 @@
           if (!comparisonBox.isConnected) return;
           var error = host.querySelector('[data-comparison-error]');
           if (!error) { error = document.createElement('div'); error.setAttribute('data-comparison-error', ''); error.className = 'sh5-warn'; host.appendChild(error); }
-          error.textContent = '對照讀取失敗（需擁有者權限）：' + e.message;
+          error.textContent = readFailure('對照讀取失敗', e);
           if (!host.querySelector('[data-comparison-refresh]')) {
             var retry = document.createElement('button'); retry.className = 'sh5-btn'; retry.setAttribute('data-comparison-refresh', ''); retry.textContent = '重試'; retry.onclick = loadComparison; host.appendChild(retry);
           }
@@ -764,10 +770,7 @@
         }).catch(function (e) {
           if (!researchBox.isConnected || !researchBox.open) return;
           var body = researchBox.querySelector('#sh5-research-body');
-          var message = e && e.message ? e.message : '連線錯誤';
-          var label = e && (e.status === 401 || e.status === 403) ? '研究維護狀態無法讀取（需擁有者權限）' :
-            e && e.name === 'AbortError' ? '研究維護狀態無法讀取（讀取逾時或已中止）' : '研究維護狀態無法讀取';
-          if (body) { body.innerHTML = '<div role="alert" class="sh5-warn">' + esc(label + '：' + message) + '</div><button class="sh5-btn" id="sh5-research-retry">重試</button>';
+          if (body) { body.innerHTML = '<div role="alert" class="sh5-warn">' + esc(readFailure('研究維護狀態無法讀取', e)) + '</div><button class="sh5-btn" id="sh5-research-retry">重試</button>';
             body.querySelector('#sh5-research-retry').onclick = loadResearch; }
         });
       };

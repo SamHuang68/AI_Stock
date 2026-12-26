@@ -3,6 +3,7 @@ import hashlib
 import json
 import sqlite3
 import statistics
+import zlib
 from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
@@ -35,14 +36,15 @@ def _summarize(rows):
 _outcome = diagnostics.validate_outcome
 
 
-def _reference(frozen, horizon):
-    """只用事件當時凍結的行情，沿用既有同股票、同大盤情境的過去對照。"""
+def _reference(frozen, horizon, market=None):
+    """只用事件當時凍結的行情，沿用既有同股票、同大盤情境的過去對照；market 是同一份大盤已算好的情境。"""
     bars, benchmark = frozen['bars'], frozen['benchmark']
     origin = bars[-1]['date']
     if any(bar['date'] > origin for bar in benchmark):
         raise ValueError('凍結大盤含事件日之後資料')
     frame = ss.build_frame(bars)
-    market = research.market_regimes(benchmark)
+    if market is None:
+        market = research.market_regimes(benchmark)
     positions = {day: i for i, day in enumerate(market)}
     gaps = [0]
     for i in range(1, len(bars)):
@@ -51,6 +53,20 @@ def _reference(frozen, horizon):
     outcomes = ss.forward_outcomes(frame, range(64, len(bars)), horizon, 'bull', research.POLICY['entryLag'])
     aligned = [row for row in outcomes if gaps[row['t'] + research.POLICY['entryLag'] + horizon] == gaps[row['t']]]
     return research.Reference(frame, aligned, market).at(len(bars) - 1, horizon, market.get(origin, 'unknown'))
+
+
+def _frozen_input(conn, input_id, shared):
+    """取回事件的完整凍結輸入與大盤情境；引用同一份共用大盤的事件只算一次情境。"""
+    row = conn.execute('SELECT payload FROM daily_inputs WHERE id=?', (input_id,)).fetchone()
+    frozen = json.loads(zlib.decompress(row[0]))
+    key = frozen.get('benchmarkId')
+    if key is None:
+        return frozen, None
+    if key not in shared:
+        benchmark = diagnostics.frozen_benchmark(conn, frozen)
+        shared[key] = benchmark, research.market_regimes(benchmark)
+    benchmark, market = shared[key]
+    return {**frozen, 'benchmark': benchmark}, market
 
 
 def read_report(path, historical=None, *, sessions=None, now=None):
@@ -81,18 +97,15 @@ def read_report(path, historical=None, *, sessions=None, now=None):
             diagnosis, states = diagnostics.inspect_ledger(conn, sessions, now=now, rules=rules, benchmark_source=source)
             cfg = conn.execute("SELECT payload FROM daily_config WHERE key='activation'").fetchone()
             activation = json.loads(cfg[0]).get('activatedAt') if cfg else None
-            records = conn.execute('SELECT e.id,e.signal_id,e.symbol,e.session_date,e.input_id,i.engine,'
-                                   'i.payload,e.payload FROM daily_events e LEFT JOIN daily_inputs i ON i.id=e.input_id '
+            records = conn.execute('SELECT e.id,e.signal_id,e.session_date,e.input_id,i.engine '
+                                   'FROM daily_events e LEFT JOIN daily_inputs i ON i.id=e.input_id '
                                    'ORDER BY e.input_id,e.signal_id').fetchall()
             outcomes = {(row[0], row[1]): row[2] for row in conn.execute('SELECT event_id,horizon,payload FROM daily_outcomes')}
-            benchmarks = diagnostics.verified_benchmarks(conn)
-            last_input, frozen, references = None, None, {}
-            for event_id, signal, symbol, day, input_id, version, compressed, event_payload in records:
+            last_input, frozen, market, references, shared = None, None, None, {}, {}
+            for event_id, signal, day, input_id, version in records:
                 event_count += 1
                 if input_id != last_input:
-                    last_input, references = input_id, {}
-                frozen, _ = diagnostics.validate_event(event_id, input_id, signal, symbol, day, version,
-                                                       compressed, event_payload, benchmarks)
+                    last_input, frozen, references = input_id, None, {}
                 for horizon in (5, 20):
                     bucket = groups[version or 'unknown'][(signal, horizon)]
                     bucket['observed'] += 1
@@ -109,8 +122,10 @@ def read_report(path, historical=None, *, sessions=None, now=None):
                     if version == rules and verified_history:
                         if horizon not in references:
                             try:
-                                references[horizon] = _reference(
-                                    {**frozen, 'benchmark': diagnostics.frozen_benchmark(conn, frozen)}, horizon)
+                                # 成熟代表證據已由 inspect_ledger 核對；只有需要對照的事件才取回完整輸入。
+                                if frozen is None:
+                                    frozen, market = _frozen_input(conn, input_id, shared)
+                                references[horizon] = _reference(frozen, horizon, market)
                             except (ValueError, TypeError, KeyError, IndexError, ZeroDivisionError):
                                 references[horizon] = None
                         control = references[horizon]

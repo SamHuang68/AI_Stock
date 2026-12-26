@@ -3,6 +3,7 @@ import hashlib
 import json
 import math
 import sqlite3
+import threading
 import zlib
 from collections import Counter
 from contextlib import closing
@@ -16,6 +17,10 @@ from 台股交易參考 import eligible_bar, session
 
 VERSION = 'st-forward-diagnostics/v1'
 SAMPLE_LIMIT = 12
+# 凍結輸入寫入後不改寫；以壓縮內容的雜湊為鍵，同一份內容在程序內只解析一次。
+# 內容被改動就會得到另一個鍵而重新解析，所以不會沿用改動前的結果。
+_INPUT_FACTS = {}
+_INPUT_FACTS_LOCK = threading.Lock()
 
 
 def validate_outcome(payload, horizon, origin):
@@ -66,12 +71,25 @@ def frozen_benchmark(conn, frozen):
     return json.loads(zlib.decompress(row[0]))
 
 
-def validate_event(event_id, input_id, signal, symbol, day, version, compressed, event_payload, benchmarks):
-    """核對既有識別雜湊與凍結來源；舊規則自成一組，不當作毀損。"""
+def _input_facts(compressed, content):
+    """核對事件只需要的凍結欄位；同時進來的讀取共用同一次解析。解析失敗不記住，由呼叫端標成無效。"""
+    with _INPUT_FACTS_LOCK:
+        facts = _INPUT_FACTS.get(content)
+        if facts is None:
+            frozen = json.loads(zlib.decompress(compressed))
+            facts = {key: frozen[key] for key in ('engineDigest', 'observedAt', 'benchmarkId', 'bars') if key in frozen}
+            if isinstance(facts.get('bars'), list):
+                facts['bars'] = facts['bars'][-1:]
+            _INPUT_FACTS[content] = facts
+        return facts
+
+
+def validate_event(event_id, input_id, signal, symbol, day, version, compressed, content, event_payload, benchmarks):
+    """核對既有識別雜湊與凍結來源；舊規則自成一組，不當作毀損。回傳的凍結資料只含核對用欄位。"""
     try:
         if not version:
             return None, 'invalid_version'
-        frozen = json.loads(zlib.decompress(compressed))
+        frozen = _input_facts(compressed, content)
         if frozen['engineDigest'] != version:
             return None, 'invalid_version'
         event = json.loads(event_payload)
@@ -143,7 +161,8 @@ def inspect_ledger(conn, sessions, *, now, rules, sample_limit=SAMPLE_LIMIT, ben
     samples, states = [], {}
     seen_samples = set()
     for event_id, input_id, signal, symbol, origin, version, compressed, event_payload, observed_at in records:
-        frozen, invalid = validate_event(event_id, input_id, signal, symbol, origin, version, compressed,
+        content = _fingerprint(compressed)
+        frozen, invalid = validate_event(event_id, input_id, signal, symbol, origin, version, compressed, content,
                                          event_payload, benchmarks)
         try:
             if not _completed(origin, now):
@@ -183,7 +202,7 @@ def inspect_ledger(conn, sessions, *, now, rules, sample_limit=SAMPLE_LIMIT, ben
                       'currentRules': version == rules, 'symbol': symbol, 'signalId': signal, 'eventDate': origin,
                       **progress, 'status': state, 'eventFirstRecordedAt': observed_at,
                       'inputFirstRecordedAt': frozen.get('observedAt') if frozen else None,
-                      'inputPayloadDigest': _fingerprint(compressed), 'eventPayloadDigest': _fingerprint(event_payload),
+                      'inputPayloadDigest': content, 'eventPayloadDigest': _fingerprint(event_payload),
                       'outcomeRecordedAt': resolved_at, 'outcomePayloadDigest': _fingerprint(payload),
                       'observedPriceDates': [d for d in progress['expectedSessions'] if d in valid_prices],
                       'invalidPriceDates': [d for d in progress['expectedSessions']

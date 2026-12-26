@@ -4,6 +4,8 @@ import json
 import sqlite3
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import zlib
 from contextlib import closing
@@ -156,8 +158,8 @@ class SharedBenchmarkTests(unittest.TestCase):
         seen = []
         real = comparison._reference
 
-        def spy(frozen, horizon):
-            seen.append((frozen['benchmark'], real(frozen, horizon)))
+        def spy(frozen, horizon, market=None):
+            seen.append((frozen['benchmark'], real(frozen, horizon, market)))
             return seen[-1][1]
         with patch.object(comparison, '_reference', side_effect=spy):
             _, row = self.report()
@@ -192,6 +194,124 @@ class SharedBenchmarkTests(unittest.TestCase):
                 self.execute('INSERT OR REPLACE INTO daily_benchmarks VALUES(?,?,?,?)', *saved)
         _, row = self.report()
         self.assertEqual((row['mature'], row['unverified']), (2, 0))
+
+    def parsed_inputs(self, delay=0):
+        """清空已記住的核對結果，並記錄之後實際解壓的凍結輸入（不含共用大盤列）。"""
+        payloads = {row[0] for row in self.query('SELECT payload FROM daily_inputs')}
+        parsed, real = [], zlib.decompress
+
+        def spy(data, *args):
+            if data in payloads:
+                parsed.append(data)
+                time.sleep(delay)
+            return real(data, *args)
+        for patcher in (patch.object(diagnostics, '_INPUT_FACTS', {}), patch.object(zlib, 'decompress', side_effect=spy)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return parsed
+
+    def diagnose(self):
+        return diagnostics.read_diagnostics(self.path, [b['date'] for b in self.all_bars],
+                                            now=self.now + timedelta(days=60))
+
+    def test_unchanged_inputs_are_parsed_once_and_new_ones_are_added(self):
+        self.embedded('2330')
+        self.capture(['2317'])
+        self.mature()
+        parsed = self.parsed_inputs()
+        first = self.diagnose()
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual({row['inputFirstRecordedAt'] for row in first['samples']}, {self.now.isoformat()})
+        self.assertEqual(self.diagnose(), first)
+        self.assertEqual(len(parsed), 2)
+        self.capture(['2454'], hour=16)
+        parsed.clear()  # 留存本身也會解壓；只看之後的讀取有沒有再解析原本兩筆。
+        self.assertEqual(self.diagnose()['events'], 3)
+        self.assertEqual(parsed, [])
+        self.assertEqual(len(diagnostics._INPUT_FACTS), 3)
+
+    def test_simultaneous_reads_share_one_parse(self):
+        for hour, symbol in enumerate(('2330', '2317', '2454'), 15):  # 時間不同，內容才不會相同。
+            self.capture([symbol], hour=hour)
+        parsed = self.parsed_inputs(delay=0.02)
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(self.diagnose())) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(30)
+        self.assertEqual(len(results), 4)
+        self.assertTrue(all(result == results[0] for result in results))
+        self.assertEqual(len(parsed), 3)
+
+    def test_evidence_altered_after_a_read_is_still_detected(self):
+        self.embedded('2330')
+        self.capture(['2317'])
+        self.mature()
+        self.parsed_inputs()
+        self.assertEqual(self.diagnose()['byHorizon']['5'], {'mature': 2})
+        frozen = self.frozen('2317')
+        packed = lambda value: zlib.compress(daily.encoded(value).encode('utf-8'))
+        moved = {**frozen, 'bars': frozen['bars'][:-1]}
+        damage = {
+            'last bar': ('UPDATE daily_inputs SET payload=? WHERE symbol=?', packed(moved), 'invalid_evidence'),
+            'no bars': ('UPDATE daily_inputs SET payload=? WHERE symbol=?', packed({**frozen, 'bars': []}), 'invalid_evidence'),
+            'benchmark id': ('UPDATE daily_inputs SET payload=? WHERE symbol=?', packed({**frozen, 'benchmarkId': 'x'}), 'invalid_evidence'),
+            'rules': ('UPDATE daily_inputs SET payload=? WHERE symbol=?', packed({**frozen, 'engineDigest': 'x'}), 'invalid_version'),
+            'not an object': ('UPDATE daily_inputs SET payload=? WHERE symbol=?', packed([]), 'invalid_evidence'),
+            'unreadable': ('UPDATE daily_inputs SET payload=? WHERE symbol=?', b'broken', 'invalid_evidence'),
+            'rules column': ('UPDATE daily_inputs SET engine=? WHERE symbol=?', 'x', 'invalid_version'),
+            'event': ('UPDATE daily_events SET payload=? WHERE symbol=?', '{}', 'invalid_evidence'),
+        }
+        kept = self.query('SELECT * FROM daily_inputs WHERE symbol=?', '2317')[0]
+        event = self.query('SELECT * FROM daily_events WHERE symbol=?', '2317')[0]
+        for name, (sql, value, state) in damage.items():
+            with self.subTest(name):
+                self.execute(sql, value, '2317')
+                for _ in range(2):  # 無效的判定重讀一次仍相同。
+                    self.assertEqual(self.diagnose()['byHorizon']['5'], {'mature': 1, state: 1})
+                self.execute('INSERT OR REPLACE INTO daily_inputs VALUES(?,?,?,?,?)', *kept)
+                self.execute('INSERT OR REPLACE INTO daily_events VALUES(?,?,?,?,?,?,?)', *event)
+        self.assertEqual(self.diagnose()['byHorizon']['5'], {'mature': 2})
+
+    def test_embedded_rows_each_keep_their_own_benchmark(self):
+        self.embedded('2330')
+        own = self.benchmark
+        self.benchmark = [*own[:-1], {**own[-1], 'close': 1.0, 'low': 0.5}]
+        self.embedded('2317')
+        self.mature()
+        used, real = {}, comparison._reference
+
+        def spy(frozen, horizon, market=None):
+            used[frozen['benchmark'][-1]['close']] = real(frozen, horizon, market)
+            return used[frozen['benchmark'][-1]['close']]
+        with patch.object(comparison, '_reference', side_effect=spy):
+            _, row = self.report()
+        self.assertEqual((row['mature'], row['reference']['missing']), (2, 1))
+        self.assertIsNotNone(used[own[-1]['close']])
+        self.assertIsNone(used[1.0])
+
+    def test_market_regimes_are_computed_once_per_shared_benchmark(self):
+        self.capture(['2330', '2317'])
+        revised = [*self.benchmark[:-1], {**self.benchmark[-1], 'close': 1.0, 'low': 0.5}]
+        self.capture(['2330', '2317', '2454'], revised, hour=16)
+        self.mature()
+        expected = {}
+        for symbol, benchmark in (('2330', self.benchmark), ('2317', self.benchmark), ('2454', revised)):
+            expected[symbol] = comparison._reference({**self.frozen(symbol), 'benchmark': benchmark}, HORIZON)
+        self.assertIsNotNone(expected['2330'])
+        self.assertIsNone(expected['2454'])  # 修訂後的大盤情境不同，沒有可比的過去樣本；用錯大盤就會有值。
+        seen, real = [], comparison._reference
+
+        def spy(*args):
+            seen.append(real(*args))
+            return seen[-1]
+        with patch.object(comparison, '_reference', side_effect=spy), \
+                patch.object(research, 'market_regimes', wraps=research.market_regimes) as regimes:
+            _, row = self.report()
+        self.assertEqual((row['mature'], row['reference']['missing']), (3, 1))
+        self.assertEqual(regimes.call_count, 2)
+        self.assertCountEqual([str(item) for item in seen], [str(item) for item in expected.values()])
 
 
 if __name__ == '__main__':
