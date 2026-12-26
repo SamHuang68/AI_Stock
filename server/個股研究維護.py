@@ -266,6 +266,8 @@ def status(report_before=None):
     report = reports.read_reports(report_path(), report_before)
     report.update(running=job_queue.is_busy(REPORT_JOB), dailyTime='20:40',
                   note='來源更新後檢查；每日20:40起於下一次背景檢查結報（約10分鐘內，工作繁忙時依序排隊），需主機運行。歷史報告完整保留。')
+    if report_before is not None:
+        return {'evidenceReports': report}  # 載入較早報告只讀報告，不重驗整本前瞻帳本。
     from 前瞻成熟診斷 import read_diagnostics
     observations = daily.status(ledger)
     observations['diagnostics'] = read_diagnostics(ledger)
