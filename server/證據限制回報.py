@@ -26,7 +26,77 @@ def forward_status(path, sessions):
     return read_diagnostics(path, sessions)
 
 
-def build_report(cached, inventory, observations, sources, revisions, *, now=None, errors=None):
+# 每日結報時間；這個時間之後，當日仍沒有留存就算 0 檔。
+NIGHTLY_AT = (20, 40)
+
+
+def ledger_health(path, sources, now):
+    """每日留存是否停擺：最近兩個表定交易日都是 0 檔，或交易日曆未知。只讀帳本，不改收據。
+
+    交易日取官方日曆而不是大盤日線：大盤也停更時，用日線判斷就永遠看不到缺的那一天。
+    臨時休市要等官方月份收據才排得掉，所以摘要會註明；收據到位後自動恢復。"""
+    result = {'state': 'disabled', 'reason': None, 'sessions': [], 'pendingToday': False, 'summary': '每日留存尚未啟用。'}
+    if not Path(path).is_file():
+        return result
+    today = now.date().isoformat()
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)) as conn:
+        conn.execute('BEGIN')
+        activated = json.loads(conn.execute("SELECT payload FROM daily_config WHERE key='activation'").fetchone()[0])['activatedAt'][:10]
+        day = now.date()
+        while len(result['sessions']) < 2 and day.isoformat() > activated:
+            key, calendar = day.isoformat(), session(day)['status']
+            if calendar == 'unknown':
+                result.update(state='stalled', reason='calendar_unknown', alertKey='calendar_unknown/' + key,
+                              summary='留存停擺：' + key + ' 沒有官方交易日曆，每日來源更新與留存不會執行。')
+                return result
+            if calendar == 'scheduled':
+                count = conn.execute('SELECT count(*) FROM daily_inputs WHERE session_date=?', (key,)).fetchone()[0]
+                if key == today and not count and (now.hour, now.minute) < NIGHTLY_AT:
+                    result['pendingToday'] = True
+                else:
+                    result['sessions'].append({'date': key, 'inputs': count})
+            day -= timedelta(days=1)
+        if not result['sessions']:
+            result.update(state='accumulating', summary='啟用後尚無可核對的交易日。')
+            return result
+        latest = result['sessions'][0]['date']
+        if not result['sessions'][0]['inputs']:
+            stalled = len(result['sessions']) == 2 and not result['sessions'][1]['inputs']
+            if stalled:
+                result.update(state='stalled', reason='no_inputs', alertKey='no_inputs/' + latest,
+                              summary='留存停擺：最近兩個交易日（' + '、'.join(r['date'] for r in reversed(result['sessions'])) +
+                              '）都是 0 檔，請檢查每日來源更新。若其中有臨時休市，取得官方收據後會自動排除。')
+            else:
+                result.update(state='missed', summary=latest + ' 留存 0 檔；下一個交易日仍是 0 檔就標示停擺。')
+            return result
+        runs = (json.loads(row[0]) for row in conn.execute(
+            'SELECT payload FROM daily_runs WHERE at>=? AND at<? ORDER BY at DESC', (latest, latest + 'U')))
+        run = next((r for r in runs if r.get('sessionDate') == latest), {})
+    # 官方名單只對同一交易日有效；對不上的缺口一律當成無法說明。
+    same_day = sources.get('sessionDate') == latest
+    official = {*(sources.get('noPriceSymbols') or []), *(sources.get('suspendedSymbols') or []),
+                *(r.get('symbol') for r in sources.get('inactiveSymbols') or [])} if same_day else set()
+    excluded = run.get('priceExclusions') or []
+    missing = {r['symbol'] for r in excluded if r.get('reason') == 'missing_current_bar'}
+    unexplained = sorted(missing - official)
+    done = {r.get('name') for r in sources.get('sources') or [] if r.get('status') == 'completed'} if same_day else set()
+    chips = len(run.get('missingChipInputs') or [])
+    chips_ready = {'上市法人', '上櫃法人'} <= done
+    inputs = result['sessions'][0]['inputs']
+    few = inputs * 2 < (run.get('scanned') or 0)
+    result.update(state='gaps' if unexplained or few or (chips and not chips_ready) else 'ok',
+                  explained=len(missing & official), unexplained=unexplained, historyShort=len(excluded) - len(missing),
+                  chipGaps=chips, chipFilesComplete=chips_ready)
+    result['summary'] = (
+        latest + ' 留存 ' + str(inputs) + ' 檔' + ('，不到掃描檔數的一半' if few else '') +
+        '；缺當日日線：無法說明 ' + str(len(unexplained)) + ' 檔' +
+        ('（' + '、'.join(unexplained[:5]) + ('…' if len(unexplained) > 5 else '') + '）' if unexplained else '') +
+        '、官方已說明 ' + str(result['explained']) + ' 檔；歷史不足 ' + str(result['historyShort']) + ' 檔；籌碼缺 ' + str(chips) +
+        ' 項' + ('' if not chips else '（兩市法人日檔已完成）' if chips_ready else '（法人日檔未完成）') + '。')
+    return result
+
+
+def build_report(cached, inventory, observations, sources, revisions, *, now=None, errors=None, ledger=None):
     now = now or datetime.now(ss._TZ['TW'])
     if now.tzinfo is None:
         raise ValueError('回報時間須含時區')
@@ -87,10 +157,16 @@ def build_report(cached, inventory, observations, sources, revisions, *, now=Non
     check('calendar_scope', '交易日曆涵蓋範圍', 'limited', references()['scope'])
     check('lifecycle_scope', '證券生命週期涵蓋範圍', 'limited', '已知停止交易會排除；目前參考不是完整歷史證券主檔。')
     last_run = observations.get('lastRun') or {}
-    check('observation_run', '每日留存實際執行',
-          'passed' if observations.get('enabled') and last_run.get('status') in ('completed', 'closed')
-          and last_run.get('sessionDate') == today else 'waiting',
-          '最近留存：' + str(last_run.get('sessionDate') or '尚無') + '；' + str(last_run.get('reason') or '等待正式收盤觀察。'))
+    run_state = ('passed' if observations.get('enabled') and last_run.get('status') in ('completed', 'closed')
+                 and last_run.get('sessionDate') == today else 'waiting')
+    run_detail = '最近留存：' + str(last_run.get('sessionDate') or '尚無') + '；' + str(last_run.get('reason') or '等待正式收盤觀察。')
+    stalled = bool(ledger) and ledger['state'] == 'stalled'
+    if ledger:
+        run_state = {'stalled': 'attention', 'gaps': 'limited', 'ok': 'passed'}.get(ledger['state'], 'waiting')
+        if ledger['pendingToday'] and not stalled:
+            run_state = 'waiting'
+        run_detail = ('今日尚未留存。' if ledger['pendingToday'] else '') + ledger['summary'] + run_detail
+    check('observation_run', '每日留存實際執行', run_state, run_detail)
     for error in errors or []:
         check('execution_error', '檢查程序失敗', 'failed', error)
     hz = {h['horizon']: h for h in observations.get('horizons', [])}
@@ -108,8 +184,8 @@ def build_report(cached, inventory, observations, sources, revisions, *, now=Non
          'summary': '主情境 ' + main + '；固定RSI ' + rsi_state + '。',
          'next': '維持既定門檻；新資料到齊後重算。歷史通過也不自動提升為可交易訊號。'},
         {'id': 'forward', 'label': '前瞻結果',
-         'state': 'attention' if any(h.get('due') for h in hz.values()) else 'observing',
-         'summary': '已留存 ' + str(metrics['events']) + '個事件；5日成熟 ' + str(metrics['mature5']) +
+         'state': 'attention' if stalled or any(h.get('due') for h in hz.values()) else 'observing',
+         'summary': (ledger['summary'] if stalled else '') + '已留存 ' + str(metrics['events']) + '個事件；5日成熟 ' + str(metrics['mature5']) +
                     '筆、20日成熟 ' + str(metrics['mature20']) + '筆。',
          'next': '已到期未結算時核對行情缺日；未到期繼續等待真實交易日，不回填歷史事件。'},
         {'id': 'coverage', 'label': '資料與主檔覆蓋', 'state': 'limited',

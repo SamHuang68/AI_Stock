@@ -60,6 +60,10 @@ def scheduled_update(day):
     import 個股每日資料 as sources
     try:
         result = sources.run(day)
+        # 來源更新可能剛寫入臨時休市的官方收據；清掉一小時快取，留存與檢查才會立刻看到。
+        # 該檔屬前瞻留存引擎版本的雜湊範圍，所以由這裡清除（同 calendar_tick）。
+        import 台股交易參考 as reference
+        reference._db_calendar_cache.clear()
         observed = capture()
     except Exception as exc:
         try:
@@ -380,6 +384,44 @@ def capture(now=None):
         return daily.capture(ledger, series, benchmark, chips, now=now)
 
 
+def ledger_health_path():
+    return Path(datastore.DB_PATH).parent / 'stock_ledger_health.json'
+
+
+def _record_ledger_health(health, now, notify):
+    """保存留存狀態供 /health 顯示；停擺只在每日結報時通知，同一原因與交易日一次。
+
+    手動「重算並檢查」與來源更新後的檢查只更新狀態，不傳送通知。"""
+    path = str(ledger_health_path())
+    last = load_json(path, default={}, expected_type=dict).get('lastAlert')
+    state = {**health, 'checkedAt': now.isoformat(), 'lastAlert': last}
+    atomic_write_json(path, state, backup=True)
+    if not notify or health['state'] != 'stalled' or (last or {}).get('key') == health['alertKey']:
+        return
+    import alert_daemon
+    config = alert_daemon.load_config()
+    # 失敗的通道由既有待送匣重試；推播總開關關閉時只在畫面標示。
+    delivery = (alert_daemon.deliver(config, '⚠️ ' + health['summary'], subject='前瞻留存停擺', source='stock_ledger')
+                if config.get('enabled') else {'status': 'disabled'})
+    state['lastAlert'] = {'key': health['alertKey'], 'at': now.isoformat(), 'status': delivery['status']}
+    atomic_write_json(path, state, backup=True)
+
+
+def ledger_health_job(now=None):
+    """/health 背景任務列：只讀上次檢查留下的狀態，不重驗帳本。"""
+    state = load_json(str(ledger_health_path()), default={}, expected_type=dict)
+    if not state:
+        return {'running': False, 'phase': '尚未檢查', 'alert': False, 'note': '每日 20:40 結報後顯示。'}
+    now = now or datetime.now(ss._TZ['TW'])
+    # 每天（含休市）都會結報；超過一天沒檢查，代表背景檢查本身停了。
+    late = now - datetime.fromisoformat(state['checkedAt']) > timedelta(hours=26) and state['state'] != 'disabled'
+    phase = {'stalled': '停擺', 'missed': '最近一日缺漏', 'gaps': '有缺口', 'ok': '正常',
+             'accumulating': '累積中', 'disabled': '未啟用'}[state['state']]
+    return {'running': False, 'phase': '逾時未檢查' if late else phase, 'alert': late or state['state'] == 'stalled',
+            'note': ('最近檢查 ' + state['checkedAt'][:16].replace('T', ' ') + '；' if late else '') + state['summary'],
+            'checkedAt': state['checkedAt'], 'lastAlert': state.get('lastAlert')}
+
+
 def check_evidence(*, recalculate=False, nightly_day=None, now=None, errors=None):
     """同一佇列內執行，報告失敗會留存；不啟動外部擷取。"""
     import 證據限制回報 as reports
@@ -397,38 +439,73 @@ def check_evidence(*, recalculate=False, nightly_day=None, now=None, errors=None
     except Exception as exc:
         errors.append('本機研究重算失敗：' + type(exc).__name__ + '；保留上次結果並標示此次失敗。')
     cached = pool.load_cached('TW', cache_file=cache_file)
+    sources = schedule_status()['lastSources']
+    health = None
     try:
         with datastore.read_snapshot() as conn:
             inv, sessions = reports.collect_inventory(conn, now)
+        health = reports.ledger_health(paths()[1], sources, now)
         observations = reports.forward_status(paths()[1], sessions)
         revisions = datastore.source_revision_status()
     except Exception as exc:
         errors.append('本機證據讀取失敗：' + type(exc).__name__)
         inv, observations, revisions = {}, {}, {}
-    report = reports.build_report(cached, inv, observations, schedule_status()['lastSources'], revisions,
-                                  now=now, errors=errors)
+    report = reports.build_report(cached, inv, observations, sources, revisions,
+                                  now=now, errors=errors, ledger=health)
     if nightly_day:
         report['scheduledDay'] = nightly_day
     report_id = reports.save_report(report_path(), report, nightly_day=nightly_day)
+    if health:
+        try:
+            _record_ledger_health(health, now, notify=bool(nightly_day))
+        except Exception:
+            # 報告已留存；狀態或通知失敗要看得到，下次結報再試。
+            import logging
+            logging.getLogger(__name__).exception('留存狀態或停擺通知未完成')
     if report['execution'] == 'failed':
         raise RuntimeError('證據檢查未通過，失敗原因已留存在報告 ' + str(report_id))
     return {'status': 'completed', 'reportId': report_id, 'externalCalls': 0}
 
 
 def submit_evidence():
-    return job_queue.submit(REPORT_JOB, lambda: check_evidence(recalculate=True), meta={'externalCalls': 0})
+    return job_queue.submit(REPORT_JOB, lambda: check_evidence(recalculate=True), meta={'externalCalls': 0},
+                            timeout=SOURCES_TIMEOUT_SECONDS)
 
 
 def report_tick(current):
     """每日本機結報，休市照常報告；中斷未留下結報時，下次檢查可補執行。"""
     import 證據限制回報 as reports
-    if (current.hour, current.minute) < (20, 40):
+    if (current.hour, current.minute) < reports.NIGHTLY_AT:
         return False
     last = reports.read_reports(report_path())
     if last.get('nightlyDay') == current.date().isoformat():
         return False
     return job_queue.submit(REPORT_JOB, lambda: check_evidence(nightly_day=current.date().isoformat()),
-                            meta={'externalCalls': 0, 'sessionDate': current.date().isoformat()}).get('queued', False)
+                            meta={'externalCalls': 0, 'sessionDate': current.date().isoformat()},
+                            timeout=SOURCES_TIMEOUT_SECONDS).get('queued', False)
+
+
+def observation_tick(current):
+    """當日留存還沒完成時補執行一次；排程啟用時，來源沒有新變動就不重跑，每天只留一筆等待收據。"""
+    last = daily.status(paths()[1]).get('lastRun') or {}
+    today = current.date().isoformat()
+    if last.get('sessionDate') == today and last.get('status') in ('completed', 'closed'):
+        return False
+    config = schedule_status()
+    if config['enabled']:
+        if job_queue.is_busy('stock-daily-sources'):
+            return False  # 來源更新結束時會自己留存。
+        if last.get('sessionDate') == today:
+            attempts = load_json(str(Path(datastore.DB_PATH).parent / 'stock_daily_attempts.json'), default={}, expected_type=dict)
+            # 時段收據也算變動：來源更新中途失敗時沒有執行留存，要靠這裡補一次。
+            changes = [item['queuedAt'] for key, item in attempts.items() if key.startswith(today + '/')]
+            if config['lastSources'].get('updatedAt'):
+                changes.append(config['lastSources']['updatedAt'])
+            captured = datetime.fromisoformat(last['asOf'])
+            if not any(datetime.fromisoformat(value) > captured for value in changes):
+                return False
+    return job_queue.submit('stock-daily-observation', capture, meta={'externalCalls': 0},
+                            timeout=SOURCES_TIMEOUT_SECONDS).get('queued', False)
 
 
 def start_daemon():
@@ -457,9 +534,7 @@ def start_daemon():
             if current.weekday() < 5 and 14 <= current.hour < 21:
                 try:
                     schedule_tick(current)
-                    last = daily.status(paths()[1]).get('lastRun') or {}
-                    if last.get('sessionDate') != current.date().isoformat() or last.get('status') not in ('completed', 'closed'):
-                        job_queue.submit('stock-daily-observation', capture, meta={'externalCalls': 0})
+                    observation_tick(current)
                 except Exception:
                     # 保留排程階段失敗；不能因背景 thread 無輸出就誤判仍正常。
                     import logging

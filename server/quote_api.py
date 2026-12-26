@@ -216,6 +216,11 @@ def jobs_snapshot() -> Dict[str, Any]:
     except Exception as e:
         out['margin_ratio'] = {'error': str(e)}
     try:
+        import 個股研究維護 as maintenance
+        out['stock_ledger'] = maintenance.ledger_health_job()
+    except Exception as e:
+        out['stock_ledger'] = {'error': str(e)}
+    try:
         import job_queue as jq
         out['queue'] = jq.status()
     except Exception as e:
