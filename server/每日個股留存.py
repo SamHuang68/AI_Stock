@@ -55,6 +55,20 @@ def _chip_schema(conn):
                  'id TEXT PRIMARY KEY,input_id TEXT,signal_id TEXT,observed_at TEXT,payload BLOB)')
 
 
+def _benchmark_schema(conn):
+    conn.execute('CREATE TABLE IF NOT EXISTS daily_benchmarks('
+                 'id TEXT PRIMARY KEY,session_date TEXT,observed_at TEXT,payload BLOB)')
+
+
+def _store_benchmark(conn, benchmark, today, stamp):
+    """同一份大盤序列只存一列；識別碼是內容雜湊，當日大盤有修訂就另成一列，不改寫先前證據。"""
+    content = encoded(benchmark).encode('utf-8')
+    benchmark_id = hashlib.sha256(content).hexdigest()
+    conn.execute('INSERT OR IGNORE INTO daily_benchmarks VALUES(?,?,?,?)',
+                 (benchmark_id, today, stamp, zlib.compress(content)))
+    return benchmark_id
+
+
 def _capture_chips(conn, input_row, symbol, today, stamp, chips, version):
     """較晚到達的籌碼有獨立證據；不改寫先前價量輸入、不隔日補造事件。"""
     input_id, original_version, compressed = input_row
@@ -106,6 +120,7 @@ def enable(path, now=None):
           CREATE TABLE IF NOT EXISTS daily_runs(at TEXT PRIMARY KEY,payload TEXT);
         ''')
         _chip_schema(conn)
+        _benchmark_schema(conn)
         conn.execute('INSERT OR IGNORE INTO daily_config VALUES(?,?)', ('activation', encoded({
             'activatedAt': now.isoformat(), 'scope': '本機台股日線庫', 'candidatePromotion': False,
             'note': '僅留存啟用後的當日收盤事件；缺日不回填，不代表通過研究門檻。'})))
@@ -187,6 +202,8 @@ def capture(path, series, benchmark, chips=None, now=None):
     activated = datetime.fromisoformat(cfg['activatedAt']).astimezone(ss._TZ['TW']).date().isoformat()
     with closing(sqlite3.connect(path, timeout=30)) as conn, conn:
         _chip_schema(conn)
+        _benchmark_schema(conn)
+        benchmark_id = None
         for symbol, raw in series:
             bars = [b for b in raw if eligible_bar(symbol, b['date']) and
                     (b['date'] < today or (finalized and b['date'] == today))]
@@ -210,7 +227,9 @@ def capture(path, series, benchmark, chips=None, now=None):
                     fresh = [e for e in result.get('events', []) if e['date'] == today and not e.get('provisional')
                              and ss.SIGNAL_BY_ID.get(e['signalId'], {}).get('family') != 'chip']
                     # 沒有事件亦保存當日掃描證據，避免重跑後行情修訂製造新事件。
-                    payload = {'bars': current_bars, 'chips': stock_chips, 'benchmark': benchmark,
+                    if benchmark_id is None:
+                        benchmark_id = _store_benchmark(conn, benchmark, today, stamp)
+                    payload = {'bars': current_bars, 'chips': stock_chips, 'benchmarkId': benchmark_id,
                                'engineDigest': version, 'evidence': result.get('evidence'),
                                'observedAt': stamp, 'source': 'datastore 唯讀快照'}
                     inserted = conn.execute('INSERT OR IGNORE INTO daily_inputs VALUES(?,?,?,?,?)',

@@ -85,13 +85,14 @@ def read_report(path, historical=None, *, sessions=None, now=None):
                                    'i.payload,e.payload FROM daily_events e LEFT JOIN daily_inputs i ON i.id=e.input_id '
                                    'ORDER BY e.input_id,e.signal_id').fetchall()
             outcomes = {(row[0], row[1]): row[2] for row in conn.execute('SELECT event_id,horizon,payload FROM daily_outcomes')}
+            benchmarks = diagnostics.verified_benchmarks(conn)
             last_input, frozen, references = None, None, {}
             for event_id, signal, symbol, day, input_id, version, compressed, event_payload in records:
                 event_count += 1
                 if input_id != last_input:
                     last_input, references = input_id, {}
                 frozen, _ = diagnostics.validate_event(event_id, input_id, signal, symbol, day, version,
-                                                       compressed, event_payload)
+                                                       compressed, event_payload, benchmarks)
                 for horizon in (5, 20):
                     bucket = groups[version or 'unknown'][(signal, horizon)]
                     bucket['observed'] += 1
@@ -108,7 +109,8 @@ def read_report(path, historical=None, *, sessions=None, now=None):
                     if version == rules and verified_history:
                         if horizon not in references:
                             try:
-                                references[horizon] = _reference(frozen, horizon)
+                                references[horizon] = _reference(
+                                    {**frozen, 'benchmark': diagnostics.frozen_benchmark(conn, frozen)}, horizon)
                             except (ValueError, TypeError, KeyError, IndexError, ZeroDivisionError):
                                 references[horizon] = None
                         control = references[horizon]

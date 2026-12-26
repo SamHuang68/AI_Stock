@@ -44,7 +44,29 @@ def validate_outcome(payload, horizon, origin):
     return value
 
 
-def validate_event(event_id, input_id, signal, symbol, day, version, compressed, event_payload):
+def verified_benchmarks(conn):
+    """內容與識別碼相符的共用大盤識別碼；不符的不列入，由引用它的事件標成無效證據。"""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='daily_benchmarks'").fetchone():
+        return set()
+    verified = set()
+    for benchmark_id, compressed in conn.execute('SELECT id,payload FROM daily_benchmarks'):
+        try:
+            if _fingerprint(zlib.decompress(compressed)) == benchmark_id:
+                verified.add(benchmark_id)
+        except (TypeError, zlib.error):
+            continue
+    return verified
+
+
+def frozen_benchmark(conn, frozen):
+    """取回事件當時凍結的大盤；舊列直接內嵌，新列引用共用列。"""
+    if 'benchmarkId' not in frozen:
+        return frozen['benchmark']
+    row = conn.execute('SELECT payload FROM daily_benchmarks WHERE id=?', (frozen['benchmarkId'],)).fetchone()
+    return json.loads(zlib.decompress(row[0]))
+
+
+def validate_event(event_id, input_id, signal, symbol, day, version, compressed, event_payload, benchmarks):
     """核對既有識別雜湊與凍結來源；舊規則自成一組，不當作毀損。"""
     try:
         if not version:
@@ -56,6 +78,8 @@ def validate_event(event_id, input_id, signal, symbol, day, version, compressed,
         if (frozen['bars'][-1]['date'] != day or input_id != digest([version, symbol, day])
                 or event_id != digest([input_id, signal]) or event['date'] != day
                 or event['signalId'] != signal or event.get('provisional')):
+            return None, 'invalid_evidence'
+        if 'benchmarkId' in frozen and frozen['benchmarkId'] not in benchmarks:
             return None, 'invalid_evidence'
         date.fromisoformat(day)
         return frozen, None
@@ -102,6 +126,7 @@ def inspect_ledger(conn, sessions, *, now, rules, sample_limit=SAMPLE_LIMIT, ben
                            'LEFT JOIN daily_inputs i ON i.id=e.input_id ORDER BY e.session_date,e.id').fetchall()
     outcomes = {(r[0], r[1]): (r[2], r[3]) for r in conn.execute(
         'SELECT event_id,horizon,payload,resolved_at FROM daily_outcomes')}
+    benchmarks = verified_benchmarks(conn)
     prices = {}
     for symbol in sorted({r[3] for r in records}):
         prices[symbol] = {}
@@ -118,7 +143,8 @@ def inspect_ledger(conn, sessions, *, now, rules, sample_limit=SAMPLE_LIMIT, ben
     samples, states = [], {}
     seen_samples = set()
     for event_id, input_id, signal, symbol, origin, version, compressed, event_payload, observed_at in records:
-        frozen, invalid = validate_event(event_id, input_id, signal, symbol, origin, version, compressed, event_payload)
+        frozen, invalid = validate_event(event_id, input_id, signal, symbol, origin, version, compressed,
+                                         event_payload, benchmarks)
         try:
             if not _completed(origin, now):
                 invalid = 'invalid_evidence'
