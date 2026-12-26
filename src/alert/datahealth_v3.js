@@ -63,6 +63,7 @@
       margin_cycle: '融資週期回補',
       tdcc_holders: 'TDCC 集中度回補',
       margin_ratio: '維持率回補',
+      stock_ledger: '前瞻每日留存',
       queue: '統一佇列',
     };
     var rows = keys.map(function (k) {
@@ -84,7 +85,7 @@
       return '<div style="padding:6px 10px;border-top:1px solid #2a2a2a">' +
         '<b style="font-size:11px">' + (LABELS[k] || k) + '</b>' +
         '<span style="float:right;font-size:10px;color:' +
-        (j.running ? '#f1c40f' : '#999') + '">' + running + prog + '</span>' +
+        (j.running ? '#f1c40f' : j.alert ? '#e74c3c' : '#999') + '">' + running + prog + '</span>' +
         (note ? '<div style="font-size:10px;color:#888;margin-top:2px">' +
           String(note).replace(/</g, '&lt;').slice(0, 120) + '</div>' : '') +
         '</div>';
@@ -101,7 +102,9 @@
     checkTransitions(sources);
     if (!pill || !panel) return;
     var keys = Object.keys(sources || {});
-    pill.style.background = worst(sources);
+    var color = worst(sources);
+    // 留存停擺不是資料源斷線：最多把燈號降為黃燈，不蓋掉更嚴重的紅燈。
+    pill.style.background = (jobs.stock_ledger || {}).alert && color !== '#e74c3c' ? '#f1c40f' : color;
     var head = '<div style="padding:6px 10px;font-size:10px;color:#888">資料源健檢 (30s)' +
       (payload && payload.bind ? ' · ' + payload.bind + ':' + (payload.port || '') : '') +
       '</div>';
