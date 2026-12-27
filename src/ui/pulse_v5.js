@@ -926,6 +926,11 @@
       '#pl-root .pl-head-meta-track{display:block;overflow-x:auto;white-space:nowrap;font-size:11px;line-height:1.5;scrollbar-width:thin}' +
       '#pl-root .pl-head-meta-track b{color:#fde68a}' +
       '#pl-root .pl-head-jobs{border:1px solid #3a4f68;border-radius:4px;background:#0b1423;color:#dbe7f5;font-size:11px;cursor:pointer}' +
+      '#pl-ledger-alert{flex:0 0 auto;margin:0 0 4px;padding:6px 10px;border:1px solid rgba(251,146,60,.6);border-radius:7px;' +
+        'background:rgba(124,45,18,.3);color:#fed7aa;font:700 12px/1.5 "Noto Sans TC",sans-serif;overflow-wrap:anywhere}' +
+      '#pl-ledger-alert[hidden]{display:none}' +
+      '@media(orientation:landscape) and (max-height:540px) and (pointer:coarse){#pl-ledger-alert{margin:0 0 2px;padding:1px 8px;' +
+        'font-size:10px;line-height:1.4;white-space:nowrap;overflow-x:auto;scrollbar-width:none}}' +
       '#pl-update-status{flex:0 0 auto;font-size:11px;line-height:1.5;color:var(--tlo);overflow-wrap:anywhere}' +
       '#pl-root .pl-today-signals{margin:10px 0}' +
       '#pl-root .pl-beginner-signals-head{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;margin-bottom:6px;font-size:12px;color:#879bb2}' +
@@ -1811,6 +1816,7 @@
             '<div class="pl-ai-body" id="pl-ai-body">—</div>' +
             '<div class="pl-ai-meta" id="pl-ai-meta"></div>' +
           '</div>' +
+          '<div id="pl-ledger-alert" role="alert" hidden></div>' +
           '<div id="pl-update-status" role="status" aria-live="polite"></div>' +
           '<div id="pl-body" class="pl-loading">載入總覽儀表板…</div>' +
         '</div>';
@@ -1841,6 +1847,7 @@
         };
       });
       syncModeControls();
+      if (window.paintLedgerAlert) window.paintLedgerAlert();
     }
     return $('pl-body');
   }
