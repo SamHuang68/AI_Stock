@@ -94,12 +94,25 @@
       '背景任務 (H4)</div>' + rows;
   }
 
+  var _ledger = {};
+  // 「源」燈號收在圖表頁的系統選單裡；停擺時在總覽頁直接顯示完整說明，恢復後自動收起。
+  function paintLedgerAlert() {
+    var bar = document.getElementById('pl-ledger-alert');
+    if (!bar) return;
+    var text = _ledger.alert ? '⚠ 前瞻每日留存 ' + _ledger.phase + '｜' + _ledger.note : '';
+    if (bar.textContent !== text) bar.textContent = text;   // 內容沒變就不動，避免每次輪詢重複朗讀
+    bar.hidden = !text;
+  }
+  window.paintLedgerAlert = paintLedgerAlert;   // 總覽頁建立時呼叫，不必等下一輪輪詢
+
   function render(payload) {
     var sources = (payload && payload.sources) ? payload.sources : (payload || {});
     var jobs = (payload && payload.jobs) ? payload.jobs : {};
     var pill = document.getElementById('dh-pill');
     var panel = document.getElementById('dh-panel');
     checkTransitions(sources);
+    _ledger = jobs.stock_ledger || {};
+    paintLedgerAlert();
     if (!pill || !panel) return;
     var keys = Object.keys(sources || {});
     var color = worst(sources);
