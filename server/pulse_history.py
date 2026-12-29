@@ -14,6 +14,7 @@ CLI：
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import sqlite3
@@ -84,6 +85,14 @@ _UA = {'User-Agent': 'Mozilla/5.0 (compatible; StockTerminal/5.0; +local)', 'Acc
 
 
 TZ_TPE = timezone(timedelta(hours=8))
+# 13:30 收盤，最後撮合與來源延遲後才視為定稿；在這之前取得的當天列仍是盤中暫存值。
+CLOSE_AT = (13, 30)
+CLOSE_FINAL_AT = (14, 30)
+# 每日同步時段：定稿後開始，法人資料較晚公布就每輪重試，21:00 停止。
+DAILY_SYNC_FROM = (14, 40)
+DAILY_SYNC_UNTIL = (21, 0)
+DAILY_SYNC_POLL_SECONDS = 600
+_daily_thread = None
 TWOII_SOURCE = 'TPEx st41 / TWSE MIS'
 
 
@@ -110,6 +119,19 @@ def fetch_index_series(symbol, rng='3mo'):
         rows.append((d.isoformat(), *values, pct, vol))
         previous = values[3]
     return rows, TWOII_SOURCE
+
+
+def _at(day, hour_minute):
+    return datetime.fromisoformat(day).replace(hour=hour_minute[0], minute=hour_minute[1], tzinfo=TZ_TPE)
+
+
+def _index_provenance(day, source, updated_at):
+    """每列的來源與時間：定稿後取得才標收盤時間，盤中取得就標實際取得時間；缺取得時間時不推定。"""
+    if not updated_at:
+        return {'source': source, 'asOf': None, 'observedAt': None}
+    observed = datetime.fromtimestamp(updated_at, TZ_TPE)
+    as_of = _at(day, CLOSE_AT) if observed >= _at(day, CLOSE_FINAL_AT) else observed
+    return {'source': source, 'asOf': as_of.isoformat(), 'observedAt': observed.isoformat()}
 
 
 def _upsert_index_rows(conn, sym, rows, source, now):
@@ -477,13 +499,13 @@ def history(kind: str = 'breadth', n: int = 40) -> Dict[str, Any]:
             if kind == 'index':
                 sym = '^TWII'
             rows = conn.execute(
-                "SELECT d,open,high,low,close,change_pct,volume FROM index_daily WHERE symbol=? AND (? != '^TWOII' OR source=?) ORDER BY d DESC LIMIT ?",
+                "SELECT d,open,high,low,close,change_pct,volume,source,updated_at FROM index_daily WHERE symbol=? AND (? != '^TWOII' OR source=?) ORDER BY d DESC LIMIT ?",
                 (sym, sym, TWOII_SOURCE, n)).fetchall()
             out = {'ok': bool(rows), 'status': 'available' if rows else 'unavailable',
                    'source': TWOII_SOURCE if sym == '^TWOII' else 'yahoo',
                    'kind': kind, 'symbol': sym, 'rows': [
                 {'date': r[0], 'open': r[1], 'high': r[2], 'low': r[3], 'close': r[4],
-                 'changePct': r[5], 'volume': r[6]} for r in rows
+                 'changePct': r[5], 'volume': r[6], **_index_provenance(r[0], r[7], r[8])} for r in rows
             ]}
             if sym == '^TWOII':
                 # 官方 st41 只有收盤與漲跌；tw_index_charts 以前收盤／收盤合成 open/high/low、volume 填 0。
@@ -542,6 +564,52 @@ def start_background_sync(days: int = 40, force_full: bool = False):
         print('[pulse-history] sync done', r.get('ok'), 'b', r.get('breadth'), 'i', r.get('inst'), 'x', r.get('index'))
 
     threading.Thread(target=_run, daemon=True).start()
+    return True
+
+
+def _day_complete(day):
+    """當日兩個指數都在定稿後取得，而且漲跌家數與法人都已入庫。"""
+    with closing(_read_conn()) as conn:
+        symbols = conn.execute(
+            'SELECT COUNT(DISTINCT symbol) FROM index_daily WHERE d=? AND updated_at>=?',
+            (day, int(_at(day, CLOSE_FINAL_AT).timestamp()))).fetchone()[0]
+        return symbols >= 2 and all(
+            conn.execute(f'SELECT 1 FROM {table} WHERE d=?', (day,)).fetchone()
+            for table in ('breadth_daily', 'inst_daily'))
+
+
+def daily_sync_tick(current):
+    """交易日收盤後補當天的歷史列；是否完成只看資料庫，重新啟動或中途失敗都會接著補。"""
+    if not DAILY_SYNC_FROM <= (current.hour, current.minute) < DAILY_SYNC_UNTIL:
+        return False
+    from 台股交易參考 import session
+    day = current.date().isoformat()
+    if session(day)['status'] != 'scheduled':
+        return False
+    init_db()
+    if _day_complete(day):
+        return False
+    result = sync()
+    if not result.get('ok'):
+        logging.getLogger(__name__).warning('每日歷史同步未完成：%s', result.get('error'))
+    return True
+
+
+def start_daily_sync():
+    """啟動時的同步只補到當下；服務連續執行時要靠這裡每天收盤後再補。"""
+    global _daily_thread
+    if _daily_thread and _daily_thread.is_alive():
+        return False
+
+    def loop():
+        while True:
+            try:
+                daily_sync_tick(datetime.now(TZ_TPE))
+            except Exception:
+                logging.getLogger(__name__).exception('每日歷史同步檢查失敗')
+            time.sleep(DAILY_SYNC_POLL_SECONDS)
+    _daily_thread = threading.Thread(target=loop, name='pulse-history-daily', daemon=True)
+    _daily_thread.start()
     return True
 
 

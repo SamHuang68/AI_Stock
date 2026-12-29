@@ -6970,6 +6970,7 @@ if __name__ == '__main__':
         import pulse_history as _ph
         _ph.init_db()
         _ph.start_background_sync(days=40, force_full=False)
+        _ph.start_daily_sync()
         _ph_msg = f'Pulse history DB: {_ph.DB_PATH} (background merge sync started)'
     except Exception as _phe:
         _ph_msg = f'Pulse history unavailable: {_phe}'

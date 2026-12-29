@@ -31,6 +31,9 @@ class StartupOrderTests(unittest.TestCase):
         configure = self.position('configure_updates(_pulse_updates)')
         self.assertGreater(self.position('_options_schedule.start_daemon('), configure)
 
+    def test_daily_history_sync_is_started_with_the_server(self):
+        self.assertGreater(self.position('_ph.start_daily_sync()'), self.position('_ph.start_background_sync('))
+
 
 if __name__ == '__main__':
     unittest.main()

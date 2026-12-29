@@ -12,12 +12,12 @@ from datetime import date, datetime, time, timezone, timedelta
 from pathlib import Path
 
 TZ = timezone(timedelta(hours=8))
-VERSION = 'warning-observation-study/2026-10-v3'
+VERSION = 'warning-observation-study/2026-12-v4'
 SCHEMA_VERSION = 1
 PROTOCOL = {'version': VERSION, 'horizons': [1, 3, 5], 'materialMovePct': 2.0, 'minimumSample': 20,
             'minimumAvailableDomains': 3, 'closeAvailableHourTW': 18,
             'resolution': '首次到期發布即凍結成果；該次缺資料保留未知，後補或修訂不改寫',
-            'denominator': '每個規則版本、訊號與市場日期的首次前向觀測，包含未觸發及未知',
+            'denominator': '每個規則版本、訊號與市場日期第一筆已有起點價格的前向觀測，包含未觸發及未知；整日沒有價格列為未觀測',
             'event': '起點觀測價至未來指定交易日收盤路徑的同向最大變動至少百分之二',
             'benchmark': '同一觀測時點的加權指數漲跌方向與訊號方向一致',
             'overlap': '原始每日樣本與最早日期起選、下一起點晚於上一終點的非重疊樣本分列',
@@ -124,6 +124,12 @@ def _future_sources(value: object, clock: datetime) -> bool:
     return False
 
 
+def has_origin_price(market_ref: dict) -> bool:
+    """開盤前或來源暫缺時沒有起點價格；此時凍結會用無效樣本佔掉當天唯一一筆。"""
+    price = market_ref.get('price')
+    return finite(price) and price > 0
+
+
 def freeze(context: dict, pulse: dict, memory: dict | None, evaluated: dict, signals: list[dict],
            market_ref: dict, calendar: dict | None, observed_at: str, *, rules_digest: str | None = None) -> list[dict]:
     """完整凍結首次觀測，包括無訊號與不可判斷資料；不替過去日期重造前瞻訊號。"""
@@ -146,7 +152,7 @@ def freeze(context: dict, pulse: dict, memory: dict | None, evaluated: dict, sig
         base_reason = '缺少完整官方起點及未來五個交易日曆，漏報無法判定'
     elif calendar_at is None or calendar_at > observed:
         base_reason = '日曆來源時間未知或晚於觀測'
-    elif not finite(price) or price <= 0 or market_at is None or market_at > observed or not market_ref.get('source'):
+    elif not has_origin_price(market_ref) or market_at is None or market_at > observed or not market_ref.get('source'):
         base_reason = '起點市場價格或可取得時間不可確認'
     elif origin > observed.astimezone(TZ).date().isoformat():
         base_reason = '市場起點日期晚於實際觀測，不得使用未來資料'
@@ -313,8 +319,8 @@ def summarize(records: list[dict], outcomes: dict[str, list[dict]], now: str) ->
             'strata': groups, 'retrospectiveBackfill': False, 'cacheOnly': True,
             'studyType': 'prospective_event_study', 'tradableBacktest': False,
             'pointInTimeUniverseAvailable': False, 'delistedUniverseAvailable': False,
-            'notes': ['每個版本每日首次觀測凍結；舊訊號帳本不回填無警報分母。',
-                      '本研究衡量每日首次快照，盤中後續轉移另存於既有事件帳本，兩者不是同一分母。',
+            'notes': ['每個版本每日第一筆有起點價格的觀測凍結；舊訊號帳本不回填無警報分母。',
+                      '本研究衡量每日第一筆有價格的快照，盤中後續轉移另存於既有事件帳本，兩者不是同一分母。',
                       '未知、未成熟與未觀測分開；漏報只對已完整觀測的事件計算。',
                       '門檻到達交易日數不是領先其他方法的時間；風險數字只代表收盤路徑。',
                       '每日事件區間可重疊；非重疊樣本另列，樣本門檻不是顯著性證明。',
@@ -444,7 +450,8 @@ def write(conn: sqlite3.Connection, context: dict, pulse: dict, memory: dict | N
           now: str, market_history: list[dict] | None, rules_digest: str) -> dict:
     """凍結當日首次觀測並僅針對尚缺成果的歷史列執行補算與寫入。"""
     initialize(conn)
-    records = freeze(context, pulse, memory, evaluated, signals, market_ref, calendar, now, rules_digest=rules_digest)
+    records = freeze(context, pulse, memory, evaluated, signals, market_ref, calendar, now,
+                     rules_digest=rules_digest) if has_origin_price(market_ref) else []
     encode = lambda value: json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
     for record in records:
         conn.execute('INSERT OR IGNORE INTO signal_research_protocols VALUES(?,?,?)',

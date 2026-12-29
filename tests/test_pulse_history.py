@@ -251,6 +251,76 @@ class PulseHistoryTests(unittest.TestCase):
         self.assertEqual(otc['rows'][0]['close'], 100.5)          # 欄位與數值照舊，向後相容
         self.assertNotIn('ohlcDerived', self.ph.history('twii', n=5))
 
+    def taipei(self, text):
+        from datetime import datetime
+        return datetime.fromisoformat(text).replace(tzinfo=self.ph.TZ_TPE)
+
+    def store(self, day, at, *, symbols=('^TWII', '^TWOII'), breadth=False, inst=False):
+        import sqlite3
+        from contextlib import closing
+        stamp = int(self.taipei(at).timestamp())
+        with closing(sqlite3.connect(self.ph.DB_PATH)) as conn, conn:
+            for symbol in symbols:
+                source = self.ph.TWOII_SOURCE if symbol == '^TWOII' else 'yahoo'
+                self.ph._upsert_index_rows(conn, symbol, [(day, 1, 2, 0.5, 1.5, 1.0, 0.0)], source, stamp)
+            if breadth:
+                conn.execute('INSERT INTO breadth_daily(d,up,down) VALUES(?,1,1)', (day,))
+            if inst:
+                conn.execute('INSERT INTO inst_daily(d,total_net) VALUES(?,1)', (day,))
+
+    def test_index_rows_carry_source_and_only_final_capture_claims_close_time(self):
+        self.store('2026-12-24', '2026-12-28T08:00:00')
+        self.store('2026-12-28', '2026-12-28T11:00:00')
+        self.store('2026-12-29', '2026-12-29T14:30:00')
+        rows = {row['date']: row for row in self.ph.history('index', n=5)['rows']}
+        self.assertEqual({row['source'] for row in rows.values()}, {'yahoo'})
+        self.assertEqual(rows['2026-12-24']['asOf'], '2026-12-24T13:30:00+08:00')
+        self.assertEqual(rows['2026-12-28']['asOf'], '2026-12-28T11:00:00+08:00')
+        self.assertEqual(rows['2026-12-29']['asOf'], '2026-12-29T13:30:00+08:00')
+        self.assertEqual(rows['2026-12-29']['observedAt'], '2026-12-29T14:30:00+08:00')
+
+    def test_index_row_without_capture_time_is_not_guessed(self):
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(self.ph.DB_PATH)) as conn, conn:
+            self.ph._upsert_index_rows(conn, '^TWII', [('2026-12-24', 1, 2, 0.5, 1.5, 1.0, 0.0)], None, None)
+        row = self.ph.history('index', n=5)['rows'][0]
+        self.assertEqual((row['source'], row['asOf'], row['observedAt']), (None, None, None))
+
+    def tick(self, at, status='scheduled', result=None):
+        from unittest import mock
+        import 台股交易參考 as reference
+        with mock.patch.object(self.ph, 'sync', return_value=result or {'ok': True}) as sync, \
+                mock.patch.object(reference, 'session', return_value={'status': status}):
+            ran = self.ph.daily_sync_tick(self.taipei(at))
+        self.assertEqual(ran, sync.called)
+        return ran
+
+    def test_daily_sync_runs_only_after_close_on_trading_days(self):
+        self.assertFalse(self.tick('2026-12-28T14:39:00'))
+        self.assertTrue(self.tick('2026-12-28T14:40:00'))
+        self.assertTrue(self.tick('2026-12-28T20:59:00'))
+        self.assertFalse(self.tick('2026-12-28T21:00:00'))
+        for status in ('closed', 'unknown'):
+            self.assertFalse(self.tick('2026-12-28T15:00:00', status=status))
+
+    def test_daily_sync_retries_until_every_dataset_has_the_day(self):
+        day = '2026-12-28'
+        self.store(day, '2026-12-28T11:00:00', breadth=True, inst=True)
+        self.assertTrue(self.tick('2026-12-28T15:00:00'))     # 指數仍是盤中取得，不算完成
+        self.store(day, '2026-12-28T14:45:00', symbols=('^TWII',))
+        self.assertTrue(self.tick('2026-12-28T15:00:00'))     # 櫃買還沒有定稿
+        self.store(day, '2026-12-28T14:45:00')
+        self.assertFalse(self.tick('2026-12-28T15:00:00'))
+        self.store('2026-12-29', '2026-12-29T14:45:00', breadth=True)
+        self.assertTrue(self.tick('2026-12-29T15:00:00'))     # 法人尚未公布
+
+    def test_daily_sync_failure_is_logged_and_retried(self):
+        with self.assertLogs('pulse_history', level='WARNING') as logs:
+            self.assertTrue(self.tick('2026-12-28T15:00:00', result={'ok': False, 'error': '來源中斷'}))
+        self.assertIn('來源中斷', logs.output[0])
+        self.assertTrue(self.tick('2026-12-28T15:10:00'))
+
 
 if __name__ == '__main__':
     unittest.main()

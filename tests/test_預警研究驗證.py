@@ -373,6 +373,52 @@ class 預警研究驗證測試(unittest.TestCase):
                 research.initialize(conn)
             self.assertEqual(before, list(conn.iterdump()))
 
+    def test_沒有起點價格先不凍結而由當日第一筆有價格的觀測入樣(self):
+        premarket = START - timedelta(hours=6)
+        context, pulse = fixture(premarket)
+        pulse['marketSnapshot']['quotes']['^TWII'].pop('price')
+        result = ew.process_context(context, pulse, db_path=self.path, now=premarket, research_calendar=calendar())
+        self.assertEqual(result['researchValidation']['observations'], 0)
+        self.assertTrue(result['signals'])
+        self.publish()
+        page = ew.observation_page(path=self.path, now=START)
+        self.assertEqual(page['totalObservations'], 4)
+        self.assertTrue(all(row['originPrice'] == 100 and row['observedAt'] == START.isoformat()
+                            for row in page['observations']))
+        self.assertGreater(page['researchValidation']['eligible'], 0)
+
+    def test_整日沒有價格列為未觀測日而不是無效樣本(self):
+        self.publish()
+        missing = START + timedelta(days=1)
+        context, pulse = fixture(missing)
+        pulse['marketSnapshot']['quotes']['^TWII'].pop('price')
+        ew.process_context(context, pulse, db_path=self.path, now=missing, research_calendar=calendar())
+        self.publish(START + timedelta(days=2))
+        summary = ew.observation_page(path=self.path, now=START + timedelta(days=2))['researchValidation']
+        self.assertEqual(summary['observations'], 8)
+        self.assertTrue(all(group['unobservedDates'] == [DAYS[1]] for group in summary['strata']))
+
+    def test_歷史庫實際列格式在目標日十八點可判定且盤中列不冒充收盤(self):
+        import pulse_history
+        for captured, expected in (('T06:45:00+00:00', 'mature'), ('T03:00:00+00:00', 'unknown')):
+            with self.subTest(captured=captured), tempfile.TemporaryDirectory() as folder, \
+                    patch.object(pulse_history, 'DB_PATH', str(Path(folder) / 'pulse_history.db')):
+                pulse_history.init_db()
+                stamp = int(datetime.fromisoformat(DAYS[1] + captured).timestamp())
+                with closing(sqlite3.connect(pulse_history.DB_PATH)) as conn, conn:
+                    pulse_history._upsert_index_rows(
+                        conn, '^TWII', [(day, 100, 100, 100, 100, None, 0) for day in DAYS[:2]], 'yahoo', stamp)
+                path = str(Path(folder) / 'market_signals.db')
+                due = datetime(2026, 9, 2, 10, 0, 24, tzinfo=timezone.utc)
+                for at, history in ((START, None), (due, pulse_history.history('index', n=80)['rows'])):
+                    context, pulse = fixture(at)
+                    ew.process_context(context, pulse, db_path=path, now=at,
+                                       research_calendar=calendar(), market_history=history)
+                row = next(item for item in ew.observation_page(path=path, now=due)['observations']
+                           if item['signalId'] == 'TW_ATTACK_BUILDUP' and item['originSession'] == DAYS[0])
+                self.assertEqual([(item['horizonSessions'], item['status']) for item in row['outcomes']],
+                                 [(1, expected)])
+
     def test_日曆未知與市場時間缺失不套用預設來源(self):
         context, pulse = fixture()
         pulse['marketSnapshot']['quotes']['^TWII']['market'].pop('asOf')
