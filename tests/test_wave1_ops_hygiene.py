@@ -81,19 +81,28 @@ class TestWave1OpsHygiene(unittest.TestCase):
             "data/update_jobs.sqlite3-shm",
             "data/update_jobs.sqlite3-wal",
         ]
-        for rel_path in targets:
-            proc = subprocess.run(
-                ["git", "check-ignore", "--no-index", "-v", rel_path],
-                cwd=str(REPO_ROOT),
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(
-                proc.returncode,
-                0,
-                f"Expected {rel_path} to be ignored by .gitignore; stderr={proc.stderr!r}",
-            )
+        # 發布候選版本由 git archive 匯出，沒有 .git；在暫存的 Git 目錄核對同一份 .gitignore，兩種環境都能驗證。
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copyfile(GITIGNORE, Path(tmp) / ".gitignore")
+
+            def git(*args: str) -> subprocess.CompletedProcess:
+                return subprocess.run(
+                    ["git", "-c", "core.excludesFile=", "-c", "init.templateDir=", *args],
+                    cwd=tmp,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+            created = git("init", "-q")
+            self.assertEqual(created.returncode, 0, created.stderr)
+            for rel_path in targets:
+                proc = git("check-ignore", "--no-index", "-v", rel_path)
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"Expected {rel_path} to be ignored by .gitignore; stderr={proc.stderr!r}",
+                )
 
     def test_start_wavedeck_ps1_parses_cleanly_via_ast(self) -> None:
         """wavedeck/start_wavedeck.ps1 must have zero PowerShell AST parse errors."""
