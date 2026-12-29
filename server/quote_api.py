@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import json
 import time
-import urllib.error
-import urllib.request
 from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import unquote
 
 import chart_registry as cr
+try:
+    from . import http_client
+except ImportError:
+    import http_client
 
 try:
     import slog
@@ -163,9 +165,9 @@ def fetch_one(sym, rng=None, interval=None, nocache=False) -> Tuple[str, Any, bo
         for base in ('query1', 'query2'):
             url = f'https://{base}.finance.yahoo.com/v8/finance/chart/{candidate}?interval={interval}&range={rng}'
             try:
-                req = urllib.request.Request(url, headers=yf_headers)
-                with urllib.request.urlopen(req, timeout=15) as resp:
-                    data = resp.read()
+                data = http_client.fetch_bytes(
+                    url, headers=yf_headers, timeout=15, retries=0
+                )
                 parsed = json.loads(data)
                 if parsed.get('chart', {}).get('result'):
                     if cache is not None and not nocache:
@@ -173,8 +175,8 @@ def fetch_one(sym, rng=None, interval=None, nocache=False) -> Tuple[str, Any, bo
                     if src_record:
                         src_record('yahoo', True, int((time.time() - _t0) * 1000))
                     return sym, data, False
-            except urllib.error.HTTPError as e:
-                if e.code == 404:
+            except http_client.HttpError as e:
+                if e.status == 404:
                     break
                 continue
             except Exception:
@@ -184,35 +186,45 @@ def fetch_one(sym, rng=None, interval=None, nocache=False) -> Tuple[str, Any, bo
     return sym, None, False
 
 
+def _read_backfill_state(mod: Any, *, default_note: Optional[str] = None) -> Dict[str, Any]:
+    """優先讀取模組公開回補狀態介面，必要時才相容讀取既有屬性。"""
+    getter = getattr(mod, 'backfill_status', None)
+    if callable(getter):
+        res = getter()
+        if isinstance(res, dict):
+            return dict(res)
+    st = getattr(mod, 'backfill_state', None)
+    if isinstance(st, dict):
+        return dict(st)
+    st = getattr(mod, '_backfill_state', None)
+    if isinstance(st, dict):
+        return dict(st)
+    if default_note is not None:
+        return {'note': default_note}
+    return {}
+
+
 def jobs_snapshot() -> Dict[str, Any]:
     """彙整各模組回補／刷新狀態，供 /health。"""
     out: Dict[str, Any] = {}
     try:
         import macro_track as mt
-        lock = getattr(mt, '_REFRESH_LOCK', None) or {}
-        out['macro_track'] = {
-            'running': bool(lock.get('running')),
-            'note': lock.get('note') or '',
-            'last': lock.get('last'),
-        }
+        out['macro_track'] = mt.refresh_status()
     except Exception as e:
         out['macro_track'] = {'error': str(e)}
     try:
         import margin_cycle as mc
-        st = getattr(mc, '_backfill_state', None) or {}
-        out['margin_cycle'] = dict(st)
+        out['margin_cycle'] = _read_backfill_state(mc)
     except Exception as e:
         out['margin_cycle'] = {'error': str(e)}
     try:
         import tdcc_holders as th
-        st = getattr(th, '_backfill_state', None) or {}
-        out['tdcc_holders'] = dict(st)
+        out['tdcc_holders'] = _read_backfill_state(th)
     except Exception as e:
         out['tdcc_holders'] = {'error': str(e)}
     try:
         import margin_ratio as mr
-        st = getattr(mr, '_backfill_state', None) or getattr(mr, 'backfill_state', None)
-        out['margin_ratio'] = dict(st) if isinstance(st, dict) else {'note': 'no state attr'}
+        out['margin_ratio'] = _read_backfill_state(mr, default_note='no state attr')
     except Exception as e:
         out['margin_ratio'] = {'error': str(e)}
     try:

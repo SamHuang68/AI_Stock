@@ -12,16 +12,49 @@
     }
     return 'st' + Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
   }
+  /**
+   * Clones a Fetch Response when the runtime supports Response.prototype.clone.
+   * @param {!Response} response Raw fetch response.
+   * @return {!Response} Cloned response or original when clone is unavailable.
+   */
   function copyResponse(response) {
     return typeof response.clone === 'function' ? response.clone() : response;
   }
+
+  /**
+   * Returns either the original parsed result (single waiter) or an isolated
+   * copy (multiple concurrent deduplicated waiters) to avoid redundant deep
+   * cloning on the common single-caller path.
+   * @param {*} value Resolved JSON payload or Response object.
+   * @param {boolean} readJson Whether the request parsed JSON.
+   * @param {number} waiters Number of callers sharing the in-flight request.
+   * @return {*} Original value or isolated clone.
+   */
+  function isolateResult(value, readJson, waiters) {
+    if (waiters <= 1) return value;
+    if (!readJson) return copyResponse(value);
+    return value === undefined ? value : JSON.parse(JSON.stringify(value));
+  }
+
+  /**
+   * Executes a bounded HTTP request with optional GET in-flight deduplication.
+   * @param {string} path Relative API path.
+   * @param {?Object=} options Fetch options plus optional timeoutMs.
+   * @param {boolean=} readJson Whether to parse the response body as JSON.
+   * @return {!Promise<*>} Resolved payload or Response.
+   */
   function request(path, options, readJson) {
     options = options || {};
     var method = String(options.method || 'GET').toUpperCase();
     // A caller-owned deadline must not inherit another request's signal.
     var key = method === 'GET' && !options.signal ? (readJson ? 'JSON:' : '') + method + ':' + path : null;
-    function copyResult(value) { return readJson ? JSON.parse(JSON.stringify(value)) : copyResponse(value); }
-    if (key && inflight[key]) return inflight[key].then(copyResult);
+    if (key && inflight[key]) {
+      var sharedEntry = inflight[key];
+      sharedEntry.waiters += 1;
+      return sharedEntry.promise.then(function (value) {
+        return isolateResult(value, !!readJson, sharedEntry.waiters);
+      });
+    }
     var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var timeoutMs = Math.max(250, Number(options.timeoutMs || 15000));
     var headers = Object.assign({ 'X-ST-Trace-ID': traceId() }, options.headers || {});
@@ -49,6 +82,7 @@
     });
     delete fetchOptions.timeoutMs;
     if (requestSignal) fetchOptions.signal = requestSignal;
+    var entry = key ? { promise: null, waiters: 1 } : null;
     var promise = fetch(base() + path, fetchOptions).then(function (response) {
       if (!response.ok) {
         var error = new Error('HTTP ' + response.status + ' for ' + path);
@@ -68,10 +102,16 @@
     }).finally(function () {
       if (timer) clearTimeout(timer);
       if (readJson && abortFromCaller) callerSignal.removeEventListener('abort', abortFromCaller);
-      if (key) delete inflight[key];
+      if (key && inflight[key] === entry) delete inflight[key];
     });
-    if (key) inflight[key] = promise;
-    return promise.then(copyResult);
+    if (key) {
+      entry.promise = promise;
+      inflight[key] = entry;
+      return promise.then(function (value) {
+        return isolateResult(value, !!readJson, entry.waiters);
+      });
+    }
+    return promise;
   }
   function getJson(path, options) {
     return request(path, options, true);

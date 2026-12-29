@@ -2,16 +2,150 @@
   "project": "SamHuang68/AI_Stock",
   "schemaVersion": 1,
   "scope": "targeted",
-  "baseCommit": "7898732e347678a65e4edf119cfbd52a1e72d695",
+  "baseCommit": "f18f918daf55d70c01d03d37f0cf007b5fefa6ce",
   "documentation": [
     "docs/revision.md"
   ],
   "cases": [
     {
+      "id": "Wave3決策上下文清理與模組解耦",
+      "kind": "unittest",
+      "timeoutSeconds": 240,
+      "reason": "驗證 decision_guards 抽出、re-export 一致性、遺留 DB 與 _recent 深複製移除，及 update_options_structure 鎖序列化",
+      "targets": [
+        "tests.test_wave3_decision_context",
+        "tests.test_decision_context",
+        "tests.test_key_levels_guard",
+        "tests.test_history_wal",
+        "tests.test_決策資料品質",
+        "tests.test_決策持久提交",
+        "tests.test_txf_session_quality"
+      ],
+      "changes": [
+        "server/decision_context.py",
+        "server/decision_guards.py",
+        "tests/test_wave3_decision_context.py"
+      ],
+      "inputs": [
+        "server/decision_context.py",
+        "server/decision_guards.py",
+        "server/decision_store.py",
+        "tests/test_wave3_decision_context.py",
+        "tests/test_decision_context.py",
+        "tests/test_key_levels_guard.py",
+        "tests/test_history_wal.py",
+        "tests/test_決策資料品質.py",
+        "tests/test_決策持久提交.py",
+        "tests/test_txf_session_quality.py"
+      ]
+    },
+    {
+      "id": "Wave3_HTTP管線收斂與跨模組邊界清理",
+      "kind": "unittest",
+      "timeoutSeconds": 240,
+      "reason": "驗證 macro_track FRED 熔斷與刷新鎖、server.py 委派、pulse_orchestration 改用側池、pulse_extras/quote_api 收斂至 http_client 及靜默例外棘輪調降",
+      "targets": [
+        "tests.test_wave3_http_boundaries",
+        "tests.test_quote_api",
+        "tests.test_pulse_extras",
+        "tests.test_server_handler_wiring",
+        "tests.test_macro_review_fixes",
+        "tests.test_macro_api_contract",
+        "tests.test_pulse_extraction",
+        "tests.test_no_new_silent_exceptions"
+      ],
+      "changes": [
+        "server/macro_track.py",
+        "server/server.py",
+        "server/pulse_orchestration.py",
+        "server/quote_api.py",
+        "server/pulse_extras.py",
+        "tests/silent_except_baseline.json",
+        "tests/test_wave3_http_boundaries.py"
+      ],
+      "inputs": [
+        "server/http_client.py",
+        "server/macro_track.py",
+        "server/server.py",
+        "server/pulse_orchestration.py",
+        "server/quote_api.py",
+        "server/pulse_extras.py",
+        "tests/silent_except_baseline.json",
+        "tests/test_wave3_http_boundaries.py",
+        "tests/test_quote_api.py",
+        "tests/test_pulse_extras.py",
+        "tests/test_server_handler_wiring.py",
+        "tests/test_macro_review_fixes.py",
+        "tests/test_macro_api_contract.py",
+        "tests/test_pulse_extraction.py",
+        "tests/test_no_new_silent_exceptions.py"
+      ]
+    },
+    {
+      "id": "Wave3驗證與發布防線深化",
+      "kind": "unittest",
+      "timeoutSeconds": 240,
+      "reason": "驗證變更驗證 AST 消費者檢核、CI 收據譜系過濾與 private_web_release 跨 PR 累積差異核對",
+      "targets": [
+        "tests.test_wave3_validation_defense",
+        "tests.test_private_web_release",
+        "tests.test_變更驗證"
+      ],
+      "changes": [
+        "tools/codex/變更驗證.py",
+        "scripts/private_web_release.py",
+        "tests/test_wave3_validation_defense.py"
+      ],
+      "inputs": [
+        "tools/codex/變更驗證.py",
+        "scripts/private_web_release.py",
+        "tests/test_wave3_validation_defense.py",
+        "tests/test_private_web_release.py",
+        "tests/test_變更驗證.py"
+      ]
+    },
+    {
+      "id": "Wave3前端AppKernel優化與顯式註冊表",
+      "kind": "node",
+      "timeoutSeconds": 120,
+      "reason": "驗證 AppKernel.api 單呼叫者免深複製與並行去重隔離，及 ChartRendererRegistry/RpanelTabRegistry 決定性排序",
+      "targets": [
+        "tests/wave3_frontend_arch_selftest.js"
+      ],
+      "changes": [
+        "src/core/app_kernel_v5.js",
+        "src/core/chart_registry_v3.js",
+        "tests/wave3_frontend_arch_selftest.js"
+      ],
+      "inputs": [
+        "src/core/app_kernel_v5.js",
+        "src/core/chart_registry_v3.js",
+        "tests/wave3_frontend_arch_selftest.js"
+      ]
+    },
+    {
+      "id": "主殼整合契約",
+      "kind": "node",
+      "timeoutSeconds": 120,
+      "reason": "確認 app_kernel_v5/chart_registry_v3 改動未破壞既有主殼契約",
+      "targets": [
+        "tests/shell_v5_selftest.js"
+      ],
+      "changes": [
+        "src/core/app_kernel_v5.js",
+        "src/core/chart_registry_v3.js"
+      ],
+      "inputs": [
+        "src/core/app_kernel_v5.js",
+        "src/core/chart_registry_v3.js",
+        "tests/shell_v5_selftest.js"
+      ]
+    },
+    {
       "id": "文件不含絕對使用者路徑",
       "kind": "unittest",
       "timeoutSeconds": 600,
-      "reason": "驗收 2026-12-28 前瞻留存並補記 #327 的合併與正式發布；由 test_dist_scrub 確認修訂紀錄不含絕對使用者路徑",
+      "reason": "修訂紀錄更新；由 test_dist_scrub 確認文件不含絕對使用者路徑",
       "targets": [
         "tests.test_dist_scrub"
       ],

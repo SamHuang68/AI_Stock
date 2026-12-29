@@ -9,15 +9,13 @@ or exposure range.  Pure ``build_decision_context`` calls are replayable;
 """
 from __future__ import annotations
 
-import hashlib
 import copy
+import hashlib
 import json
 import math
 import os
-import sqlite3
 import threading
 import time
-from collections import deque
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dt_time
@@ -27,6 +25,21 @@ from jsonl_trace import append_jsonl as _append_jsonl
 import exposure_lab as _exposure_lab
 import consensus_attention as _consensus_attention
 import decision_store as _store
+from decision_guards import (
+    OFF_REFERENCE_MIN_PCT,
+    OPTIONS_OFF_SPOT_PCT,
+    REQUIRED_RISK_PROFILE,
+    TW_TZ,
+    _action_envelope,
+    _clamp,
+    _completed_trading_day,
+    _guard_key_levels,
+    _guard_options_structure,
+    _live_reference,
+    _number,
+    _position_range,
+    _trading_day_checker,
+)
 from feature_settings import disabled_consensus_attention, disabled_early_warning, is_enabled
 
 
@@ -42,10 +55,6 @@ REGIME_LABELS = {
     'CAPITULATION': '極端賣壓、等待修復',
     'INSUFFICIENT_DATA': '核心資料不足',
 }
-REQUIRED_RISK_PROFILE = (
-    'baseGrossExposure', 'maxGrossExposure', 'maxLeverage', 'maxSingleNameWeight',
-    'maxSectorWeight', 'maxPortfolioBeta', 'maxDailyVaR', 'investmentHorizon',
-)
 
 if getattr(__import__('sys'), 'frozen', False):
     _BASE = os.path.dirname(__import__('sys').executable)
@@ -54,29 +63,13 @@ else:
 import data_paths
 DB_PATH = str(data_paths.data_path('decision_history.db', code_root=_BASE))
 TRACE_PATH = str(data_paths.log_path('decision_trace.jsonl', code_root=_BASE))
-TW_TZ = timezone(timedelta(hours=8))
 
 _lock = threading.RLock()
 _publish_lock = threading.RLock()
-_db_ready: set[str] = set()
-_db_lock = threading.Lock()
 _latest_context: dict[str, Any] | None = None
 _latest_inputs: dict[str, Any] | None = None
 _active_db_path: str | None = None
-_recent = deque(maxlen=120)
 _status = {'lastSuccess': None, 'lastError': None, 'lastElapsedMs': None}
-
-
-def _number(value: Any) -> float | None:
-    try:
-        value = float(value)
-        return value if math.isfinite(value) else None
-    except (TypeError, ValueError):
-        return None
-
-
-def _clamp(value: float, lo: float = -1.0, hi: float = 1.0) -> float:
-    return max(lo, min(hi, float(value)))
 
 
 def _iso_now(now: datetime | None = None) -> str:
@@ -89,34 +82,6 @@ def _aware_datetime(value: Any) -> datetime | None:
         return parsed.replace(tzinfo=TW_TZ) if parsed.tzinfo is None else parsed
     except (TypeError, ValueError):
         return None
-
-
-def _trading_day_checker(session_calendar: dict | None):
-    """交易日判斷：載入交易所日曆的年度以日曆為準；否則平日且不在 closed，加上 opened 補班日。"""
-    calendar = session_calendar or {}
-    closed = set(calendar.get('closed') or [])
-    opened = set(calendar.get('opened') or [])
-    sessions = set(calendar.get('sessions') or [])
-    covered_years = set(calendar.get('coveredYears') or [])
-
-    def trading_day(day: date) -> bool:
-        key = day.isoformat()
-        if day.year in covered_years:
-            return key in sessions
-        return key not in closed and (day.weekday() < 5 or key in opened)
-    return trading_day
-
-
-def _completed_trading_day(local: datetime, trading_day, cutoff_minutes: int) -> date:
-    """最近一個「已過 cutoff」的交易日（cutoff 之前算前一日）。"""
-    day = local.date()
-    if local.hour * 60 + local.minute < cutoff_minutes:
-        day -= timedelta(days=1)
-    for _ in range(370):
-        if trading_day(day):
-            return day
-        day -= timedelta(days=1)
-    return day
 
 
 def _source_quality(pulse: dict, twii: dict, txf: dict, now: datetime,
@@ -202,82 +167,6 @@ def _source_quality(pulse: dict, twii: dict, txf: dict, now: datetime,
                           'freshness': 1.0 if eligible_breadth else (0.2 if breadth_day else 0.0),
                           'expectedSession': daily_day.isoformat()}
     return sources
-
-
-OFF_REFERENCE_MIN_PCT = 2.0
-OPTIONS_OFF_SPOT_PCT = 3.0     # 選擇權鏈是日終資料；現價偏離鏈的參考現貨超過這個幅度，情境模型（Flip Band 寬約 5%）就不再有意義
-
-
-def _live_reference(twii: dict, txf: dict, source_quality: dict) -> dict | None:
-    """目前可用的現價：加權指數與台指期中「時效可用且時間較新」的那一筆（夜盤時是期貨）。"""
-    live = None
-    for name, quote in (('twii', twii), ('txf', txf)):
-        info = source_quality.get(name) or {}
-        price = _number((quote or {}).get('price'))
-        if info.get('status') in ('observed', 'completed_session') and price and info.get('asOf'):
-            if live is None or str(info['asOf']) > str(live['asOf']):
-                live = {'symbol': '^TWII' if name == 'twii' else '__TXF__', 'price': price,
-                        'asOf': info['asOf'], 'status': info['status']}
-    return live
-
-
-def _guard_options_structure(options_structure: dict | None, twii: dict, txf: dict, source_quality: dict) -> dict:
-    """選擇權結構（OI Gamma／Vega 密度、Flip Band）是官方日盤「日終」資料，參考現貨是資料日當天的收盤。
-    現價離它太遠時：標示偏離，並停用情境模型（官方 OI 事實與方向中立的密度仍保留供閱讀）。"""
-    out = dict(options_structure or {})
-    spot = _number((out.get('observed') or {}).get('spot'))
-    live = _live_reference(twii, txf, source_quality)
-    if not spot or not live:
-        return out
-    deviation = (live['price'] / spot - 1.0) * 100.0
-    quality = dict(out.get('quality') or {})
-    quality.update(liveReference=live, liveDeviationPct=round(deviation, 2),
-                   spotDeviationThresholdPct=OPTIONS_OFF_SPOT_PCT,
-                   offReference=abs(deviation) >= OPTIONS_OFF_SPOT_PCT)
-    if quality['offReference']:
-        quality['warnings'] = list(dict.fromkeys([*(quality.get('warnings') or []), 'LIVE_PRICE_FAR_FROM_CHAIN_SPOT']))
-        modeled = dict(out.get('modeled') or {})
-        if modeled.get('eligible'):
-            modeled['eligible'] = False
-            modeled['disabledReason'] = 'live_price_far_from_chain_spot'
-        out['modeled'] = modeled
-    out['quality'] = quality
-    return out
-
-
-def _guard_key_levels(key_levels: dict | None, twii: dict, txf: dict, source_quality: dict,
-                      now: datetime, session_calendar: dict | None = None) -> dict:
-    """關鍵價位是「某個已完成交易日」的靜態價位；補上兩個檢查，讓畫面與決策條件不會把舊價位當成現況。
-
-    1. 參考日必須是最近一個已完成的交易日（18:00 前允許前一日，之後必須是當日）。否則標 stale。
-       舊規則只在參考日超過 7 個日曆日才過期，等於舊了五個交易日都還算新鮮。
-    2. 現價（取較新的台指期／加權指數報價）偏離參考收盤達 max(2%, 2×ATR%) 時標 offReference：
-       價位仍可閱讀，但不再產生「守穩 R1／收破 S1」這類決策條件。
-    只有帶 referenceDate／referenceBar 的資料才會被檢查（舊格式不受影響）。"""
-    out = dict(key_levels or {})
-    quality = dict(out.get('quality') or {})
-    out['quality'] = quality
-    local = now.astimezone(TW_TZ)
-    ref_date = out.get('referenceDate')
-    if ref_date:
-        expected = _completed_trading_day(local, _trading_day_checker(session_calendar), 1080).isoformat()
-        quality['expectedReferenceDate'] = expected
-        if str(ref_date) < expected and not quality.get('stale'):
-            quality['stale'] = True
-            quality['reason'] = 'reference_not_latest_completed_session'
-    bar = out.get('referenceBar') or {}
-    close = _number(bar.get('close'))
-    live = _live_reference(twii, txf, source_quality)
-    if live and close:
-        deviation = (live['price'] / close - 1.0) * 100.0
-        atr_pct = _number((out.get('atr') or {}).get('pct')) or 0.0
-        threshold = max(OFF_REFERENCE_MIN_PCT, 2.0 * atr_pct)
-        quality['liveReference'] = live
-        quality['liveDeviationPct'] = round(deviation, 2)
-        quality['deviationThresholdPct'] = round(threshold, 2)
-        quality['offReference'] = abs(deviation) >= threshold
-    quality['levelsActionable'] = not quality.get('stale') and not quality.get('offReference', False)
-    return out
 
 
 def _quote(pulse: dict, symbol: str, legacy: dict | None = None) -> dict:
@@ -740,200 +629,6 @@ def _portfolio_summary(raw: dict | None, kind: str = 'actual') -> dict | None:
         'skipped': list(raw.get('skipped') or []),
         'stocks': stocks,
         'lookThrough': look_through,
-    }
-
-
-def _position_range(
-    regime_id: str,
-    confidence: float,
-    key_levels: dict,
-    risk_profile: dict | None,
-    portfolio: dict | None,
-    exposure: dict | None = None,
-) -> tuple[dict | None, list[str]]:
-    if not isinstance(risk_profile, dict):
-        return None, ['risk_profile_not_configured']
-    missing = [k for k in REQUIRED_RISK_PROFILE if risk_profile.get(k) in (None, '')]
-    if missing:
-        return None, ['risk_profile_missing:' + ','.join(missing)]
-    parsed = {k: _number(risk_profile.get(k)) for k in REQUIRED_RISK_PROFILE if k != 'investmentHorizon'}
-    if any(v is None for v in parsed.values()):
-        return None, ['risk_profile_invalid_numeric']
-    base = parsed['baseGrossExposure']
-    max_gross = parsed['maxGrossExposure']
-    max_leverage = parsed['maxLeverage']
-    horizon = risk_profile.get('investmentHorizon')
-    valid_limits = (
-        0 <= base <= max_gross and max_gross > 0 and max_leverage > 0 and
-        0 < parsed['maxSingleNameWeight'] <= 100 and
-        0 < parsed['maxSectorWeight'] <= 100 and
-        0 < parsed['maxPortfolioBeta'] <= 10 and
-        0 < parsed['maxDailyVaR'] <= 100 and
-        isinstance(horizon, str) and 1 <= len(horizon.strip()) <= 32
-    )
-    if not valid_limits:
-        return None, ['risk_profile_invalid_exposure']
-    if regime_id == 'INSUFFICIENT_DATA':
-        return None, ['insufficient_data_no_position_range']
-
-    is_observation_pool = bool(portfolio and portfolio.get('kind') == 'observation_pool')
-    if portfolio and portfolio.get('available') is False and not is_observation_pool:
-        return None, ['portfolio_overlay_unavailable']
-    regime_multiplier = {
-        'BROAD_RISK_ON': 1.0, 'NARROW_RALLY': 0.75, 'RECOVERY_ATTEMPT': 0.60,
-        'CONFLICT': 0.50, 'DEFENSIVE_RISK_OFF': 0.25, 'CAPITULATION': 0.15,
-        'INSUFFICIENT_DATA': 0.0,
-    }[regime_id]
-    key_levels_stale = bool(((key_levels or {}).get('quality') or {}).get('stale'))
-    volatility = (key_levels or {}).get('volatility') or {}
-    state_ratio = None if key_levels_stale else _number(volatility.get('stateToForecastRatio'))
-    atr_pct = None if key_levels_stale else _number(((key_levels or {}).get('atr') or {}).get('pct'))
-    # Exposure Lab v3 governance: short-horizon volatility and ATR are health
-    # observations only.  They may require a review or add an action
-    # restriction, but cannot silently resize the published position range.
-    volatility_multiplier = 1.0
-    confidence_multiplier = 0.65 + 0.35 * _clamp(confidence, 0.0, 1.0)
-    target = base * regime_multiplier * volatility_multiplier * confidence_multiplier
-    cap = min(max_gross, max_leverage * 100.0)
-    constraints: list[str] = ['key_levels_stale'] if key_levels_stale else []
-    if ((key_levels or {}).get('quality') or {}).get('offReference') and not key_levels_stale:
-        constraints.append('key_levels_off_reference')
-    research_ceiling = _number((exposure or {}).get('selectedResearchCeilingPct'))
-    if research_ceiling is not None and research_ceiling < cap:
-        cap = research_ceiling
-        constraints.append('exposure_lab_research_cap')
-    if portfolio and not is_observation_pool:
-        beta = _number(portfolio.get('portfolioBeta'))
-        var95 = _number(portfolio.get('var95DailyPct'))
-        max_beta = _number(risk_profile.get('maxPortfolioBeta'))
-        max_var = _number(risk_profile.get('maxDailyVaR'))
-        risk_scale = 1.0
-        if beta is not None and max_beta not in (None, 0) and beta > max_beta:
-            risk_scale = min(risk_scale, max_beta / beta)
-            constraints.append('portfolio_beta_cap')
-        if var95 is not None and max_var not in (None, 0) and var95 > max_var:
-            risk_scale = min(risk_scale, max_var / var95)
-            constraints.append('portfolio_var_cap')
-        if risk_scale < 1.0:
-            cap *= risk_scale
-        max_single = _number(portfolio.get('maxSingleNameWeightPct'))
-        max_single_cfg = _number(risk_profile.get('maxSingleNameWeight'))
-        if max_single is not None and max_single_cfg is not None and max_single > max_single_cfg:
-            constraints.append('single_name_over_limit')
-        sec = _number(portfolio.get('topSectorWeightPct'))
-        sec_cfg = _number(risk_profile.get('maxSectorWeight'))
-        if sec is not None and sec_cfg is not None and sec > sec_cfg:
-            constraints.append('sector_over_limit')
-        look_through = portfolio.get('lookThrough') or {}
-        effective_gross = _number(look_through.get('effectiveGrossExposurePct'))
-        if effective_gross is not None and effective_gross > max_gross:
-            constraints.append('current_effective_gross_over_limit')
-        tsmc_exposure = _number(look_through.get('tsmcEconomicExposurePct'))
-        if tsmc_exposure is not None and max_single_cfg is not None and tsmc_exposure > max_single_cfg:
-            constraints.append('lookthrough_tsmc_over_limit')
-    elif is_observation_pool:
-        constraints.append('observation_pool_not_risk_overlay')
-    else:
-        constraints.append('portfolio_not_provided')
-    target = min(target, cap)
-    return {
-        'lowerPct': round(max(0.0, target * 0.90), 1),
-        'targetPct': round(max(0.0, target), 1),
-        'upperPct': round(max(0.0, min(target * 1.10, cap)), 1),
-        'formula': 'min(base × regime × confidence, Risk Profile caps, Exposure Lab monthly research ceiling)',
-        'multipliers': {
-            'regime': regime_multiplier,
-            'stateVolatility': volatility_multiplier,
-            'stateVolatilityApplied': False,
-            'observedStateToForecastRatio': round(state_ratio, 4) if state_ratio is not None else None,
-            'observedAtrPct': round(atr_pct, 4) if atr_pct is not None else None,
-            'dataConfidence': round(confidence_multiplier, 4),
-        },
-        'capPct': round(cap, 1),
-        'researchCeilingPct': round(research_ceiling, 1) if research_ceiling is not None else None,
-    }, constraints
-
-
-def _action_envelope(
-    regime_id: str,
-    divergences: list[dict],
-    key_levels: dict,
-    confidence: float,
-    risk_profile: dict | None,
-    portfolio: dict | None,
-    exposure: dict | None = None,
-) -> dict[str, Any]:
-    catalog = {
-        'BROAD_RISK_ON': ('ALLOW_MEASURED_RISK', ['HOLD', 'ADD_RISK_WITHIN_LIMITS'], ['CHASE_GAP_UP'], []),
-        'NARROW_RALLY': ('LIMIT_NEW_RISK', ['HOLD', 'ROTATE_TO_LOWER_BETA'], ['ADD_LEVERAGE', 'CHASE_GAP_UP'], []),
-        'RECOVERY_ATTEMPT': ('PROBE_WITH_CONFIRMATION', ['HOLD', 'SMALL_PROBE'], ['ADD_LEVERAGE'], ['CHASE_GAP_UP']),
-        'CONFLICT': ('WAIT_FOR_CONFIRMATION', ['HOLD', 'REVIEW_HEDGE'], ['ADD_DIRECTIONAL_RISK', 'ADD_LEVERAGE'], []),
-        'DEFENSIVE_RISK_OFF': ('DEFENSIVE', ['REDUCE_CONCENTRATION', 'REVIEW_HEDGE'], ['ADD_RISK', 'ADD_LEVERAGE'], ['AVERAGE_DOWN_WITHOUT_CONFIRMATION']),
-        'CAPITULATION': ('PRESERVE_LIQUIDITY', ['REVIEW_LIQUIDITY', 'WAIT_FOR_REPAIR'], ['ADD_RISK'], ['TREAT_OVERSOLD_AS_BUY_SIGNAL']),
-        'INSUFFICIENT_DATA': ('NO_NEW_DIRECTION', ['REVIEW_DATA_QUALITY'], ['ADD_DIRECTIONAL_RISK'], ['PUBLISH_POSITION_PERCENTAGE']),
-    }
-    posture, allowed, restricted, prohibited = catalog[regime_id]
-    key_levels_stale = bool(((key_levels or {}).get('quality') or {}).get('stale'))
-    levels_actionable = ((key_levels or {}).get('quality') or {}).get('levelsActionable', True) is not False
-    levels = {} if (key_levels_stale or not levels_actionable) else ((key_levels or {}).get('levels') or {})
-    confirmation = [d.get('confirmation') for d in divergences if d.get('confirmation')]
-    invalidation = [d.get('invalidation') for d in divergences if d.get('invalidation')]
-    if levels.get('r1') is not None:
-        confirmation.append(f"加權指數守穩 R1 {levels['r1']:.2f}")
-    if levels.get('s1') is not None:
-        invalidation.append(f"加權指數收破 S1 {levels['s1']:.2f}")
-    exposure = exposure or {}
-    benchmark_rows = exposure.get('benchmarks') or {}
-    selected_benchmark = exposure.get('selectedBenchmarkId')
-    selected_rows = (
-        list(benchmark_rows.values())
-        if selected_benchmark == 'MIXED'
-        else [benchmark_rows.get(selected_benchmark) or {}]
-    )
-    benchmark_states = {(row or {}).get('status') for row in selected_rows}
-    if benchmark_states & {'NO_2X_EDGE', 'INDETERMINATE', 'RESEARCH_DATA_INCOMPLETE'} and 'ADD_LEVERAGE' not in restricted:
-        restricted = [*restricted, 'ADD_LEVERAGE']
-    position_range, constraints = _position_range(
-        regime_id, confidence, key_levels or {}, risk_profile, portfolio, exposure)
-    mandatory_controls = []
-    breadth_guard = next((d for d in divergences
-                          if d.get('id') == 'INDEX_UP_BREADTH_DOWN' and (_number(d.get('confidence')) or 0) > 0.70), None)
-    if breadth_guard:
-        restricted = [x for x in restricted if x != 'CHASE_GAP_UP']
-        if 'ADD_LEVERAGE' not in restricted:
-            restricted = [*restricted, 'ADD_LEVERAGE']
-        if 'CHASE_GAP_UP' not in prohibited:
-            prohibited = [*prohibited, 'CHASE_GAP_UP']
-        mandatory_controls = [
-            {'id': 'LIMIT_NEW_LEVERAGE', 'action': 'ADD_LEVERAGE', 'state': 'RED',
-             'enforcement': 'RESTRICTED', 'reason': '指數與廣度背離信心高於 70%'},
-            {'id': 'NO_GAP_CHASING', 'action': 'CHASE_GAP_UP', 'state': 'RED',
-             'enforcement': 'PROHIBITED', 'reason': '權值集中盤禁止把指數強勢外推至非主流個股'},
-        ]
-        constraints = [*constraints, 'breadth_divergence_risk_lock']
-    weekly_health = (exposure or {}).get('weeklyHealth') or {}
-    weekly_flags = set(weekly_health.get('flags') or [])
-    if weekly_flags & {'short_vol_elevated', 'margin_elevated_and_rising', 'core_anchor_move'}:
-        if 'ADD_LEVERAGE' not in restricted:
-            restricted = [*restricted, 'ADD_LEVERAGE']
-        constraints = [*constraints, 'exposure_weekly_health_monitor']
-        if weekly_health.get('reviewRequired'):
-            mandatory_controls = [*mandatory_controls, {
-                'id': 'REVIEW_CORE_ASSUMPTIONS', 'action': 'REVIEW_CORE_ASSUMPTIONS',
-                'state': 'AMBER', 'enforcement': 'REQUIRED_REVIEW',
-                'reason': '週度健康層只要求複查；不得直接改寫月度核心曝險',
-            }]
-    return {
-        'posture': posture,
-        'allowed': list(allowed),
-        'restricted': list(restricted),
-        'prohibited': list(prohibited),
-        'rationale': [d['id'].lower() for d in divergences],
-        'confirmation': list(dict.fromkeys(confirmation))[:6],
-        'invalidation': list(dict.fromkeys(invalidation))[:6],
-        'positionRange': position_range,
-        'constraints': list(dict.fromkeys(constraints)),
-        'mandatoryControls': mandatory_controls,
     }
 
 
@@ -1570,40 +1265,20 @@ def _fingerprint(pulse: dict, build_kwargs: dict | None = None, context: dict | 
 
 
 def _init_db(path: str = DB_PATH) -> None:
-    key = os.path.abspath(path)
-    with _db_lock:
-        if key in _db_ready and os.path.isfile(path):
-            return
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with closing(sqlite3.connect(path, timeout=10)) as conn:
-            conn.execute('PRAGMA journal_mode=WAL')
-            conn.execute('PRAGMA synchronous=NORMAL')
-            with conn:
-                conn.execute('CREATE TABLE IF NOT EXISTS decision_history('
-                             'id INTEGER PRIMARY KEY AUTOINCREMENT, as_of TEXT, created_at INTEGER, market TEXT, '
-                             'input_hash TEXT UNIQUE, regime TEXT, confidence REAL, completeness REAL, context_json TEXT)')
-        _db_ready.add(key)
-
-
-def _connect(path: str):
-    _init_db(path)
-    conn = sqlite3.connect(path, timeout=10)
-    conn.execute('PRAGMA journal_mode=WAL')
-    conn.execute('PRAGMA synchronous=NORMAL')
-    return conn
+    """Initialize SQLite WAL schema via ``decision_store`` (compatibility shim)."""
+    with closing(_store.connect(path)) as conn:
+        with conn:
+            _store.initialize(conn)
 
 
 def _save_history(context: dict, input_hash: str, path: str = DB_PATH) -> None:
-    with closing(_connect(path)) as conn:
+    """Delegate legacy history writes to ``decision_store`` (test compatibility shim)."""
+    payload = dict(context)
+    payload.setdefault('inputHash', input_hash)
+    with closing(_store.connect(path)) as conn:
         with conn:
-            conn.execute('INSERT OR IGNORE INTO decision_history(as_of,created_at,market,input_hash,regime,confidence,completeness,context_json) '
-                         'VALUES(?,?,?,?,?,?,?,?)', (
-                             context.get('asOf'), int(time.time()), context.get('market'), input_hash,
-                             (context.get('regime') or {}).get('id'), (context.get('regime') or {}).get('confidence'),
-                             (context.get('dataQuality') or {}).get('completeness'),
-                             json.dumps(context, ensure_ascii=False, separators=(',', ':'), default=str)))
-            conn.execute('DELETE FROM decision_history WHERE id NOT IN '
-                         '(SELECT id FROM decision_history ORDER BY id DESC LIMIT 500)')
+            _store.initialize(conn)
+            _store.save_history(conn, payload)
 
 
 def _write_trace(context: dict, input_hash: str, elapsed_ms: int, path: str = TRACE_PATH) -> None:
@@ -1631,7 +1306,6 @@ def _install_committed(saved: dict, path: str, elapsed_ms: int = 0) -> None:
         _latest_context = copy.deepcopy(saved['context'])
         _latest_inputs = copy.deepcopy(saved['inputs'])
         _active_db_path = os.path.abspath(path)
-        _recent.append(copy.deepcopy(_latest_context))
         _status.update(lastSuccess=_latest_context.get('publishedAt'), lastError=None,
                        lastElapsedMs=elapsed_ms)
 
@@ -1976,19 +1650,24 @@ def latest_market_reference() -> dict[str, Any] | None:
 
 
 def update_options_structure(options_structure: dict[str, Any]) -> dict:
-    """Rebuild and publish the canonical context after an explicit TXO refresh."""
-    _ensure_latest()
-    with _lock:
-        inputs = dict(_latest_inputs or {})
-    pulse = inputs.pop('pulse', None)
-    if not pulse:
-        return empty_context('pulse_not_ready')
-    inputs.pop('now', None)
-    inputs['options_structure'] = dict(options_structure or {})
-    started = time.perf_counter()
-    context = build_decision_context(pulse, **inputs)
-    elapsed = int((time.perf_counter() - started) * 1000)
-    return publish_context(context, pulse=pulse, build_kwargs=inputs, elapsed_ms=elapsed)
+    """Rebuild and publish the canonical context after an explicit TXO refresh.
+
+    Serialized under ``_publish_lock`` so reading ``_latest_inputs``, rebuilding,
+    and publishing cannot race with concurrent ``publish_context`` cycles.
+    """
+    with _publish_lock:
+        _ensure_latest()
+        with _lock:
+            inputs = copy.deepcopy(_latest_inputs or {})
+        pulse = inputs.pop('pulse', None)
+        if not pulse:
+            return empty_context('pulse_not_ready')
+        inputs.pop('now', None)
+        inputs['options_structure'] = copy.deepcopy(options_structure or {})
+        started = time.perf_counter()
+        context = build_decision_context(pulse, **inputs)
+        elapsed = int((time.perf_counter() - started) * 1000)
+        return publish_context(context, pulse=pulse, build_kwargs=inputs, elapsed_ms=elapsed)
 
 
 def history(n: int = 40, path: str | None = None) -> dict[str, Any]:
