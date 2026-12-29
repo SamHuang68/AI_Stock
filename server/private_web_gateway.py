@@ -804,7 +804,40 @@ def _holders_action(path: str) -> str:
     return unquote(path[9:]).strip(" \t\r\n/").lower()
 
 
-def route_permission(method: str, path: str, role: str, settings: Settings) -> bool:
+_READONLY_FLAG_VALUES: frozenset[str] = frozenset({"", "0", "false", "no", "off"})
+
+
+def _has_mutating_get_query(query: str) -> bool:
+    """Return True when a GET query carries high-cost/mutating parameters.
+
+    ``refresh`` and ``nocache`` are treated as mutating unless set to an
+    explicit falsy value (e.g. ``0`` / ``false``); any non-empty ``action``
+    parameter is treated as mutating.
+    """
+    if not query:
+        return False
+    qs = parse_qs(query, keep_blank_values=True)
+    for key, values in qs.items():
+        key_lower = key.strip().lower()
+        if key_lower in {"refresh", "nocache"}:
+            if any(v.strip().lower() not in _READONLY_FLAG_VALUES for v in values):
+                return True
+        elif key_lower == "action":
+            if any(v.strip() for v in values):
+                return True
+    return False
+
+
+def route_permission(
+    method: str,
+    path: str,
+    role: str,
+    settings: Settings,
+    query: str = "",
+) -> bool:
+    """Evaluate whether ``role`` may access ``method`` + ``path`` (with optional ``query``)."""
+    if "?" in path and not query:
+        path, query = path.split("?", 1)
     if path.startswith('/macro/refresh/'):
         # Sam 核准單一 id 更新；拒絕多段及編碼分隔符，不擴成其他控制路徑。
         if method != 'POST' or role != 'owner' or re.fullmatch(r'/macro/refresh/[A-Za-z0-9_-]+', path) is None:
@@ -818,6 +851,9 @@ def route_permission(method: str, path: str, role: str, settings: Settings) -> b
             return False
         if path in STATIC_EXACT or path.startswith(STATIC_PREFIXES):
             return True
+        # 高成本或具副作用的查詢參數（refresh / nocache / action）僅限 owner 觸發。
+        if role != "owner" and _has_mutating_get_query(query):
+            return False
         # TDCC 更新／回補是會啟動背景抓取的 GET；唯讀角色不可觸發。
         if path.startswith("/holders/") and _holders_action(path) in _HOLDERS_ACTIONS:
             return role == "owner"
@@ -1002,6 +1038,28 @@ button{{width:100%;min-height:48px;border:0;border-radius:11px;background:linear
         except (UnicodeDecodeError, ValueError) as exc:
             raise AccessValidationError("表單格式不正確。") from exc
         return {key: values[0] if values else "" for key, values in parsed.items()}
+
+    def _strict_same_origin(self) -> bool:
+        """Require an explicit http(s) Origin header matching the request Host.
+
+        Rejects missing ``Origin`` and opaque ``Origin: null`` so browser-state
+        actions such as logout cannot be triggered cross-site or from sandboxed
+        iframes.
+        """
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin or origin.lower() == "null":
+            return False
+        try:
+            parsed = urlsplit(origin)
+            origin_host = parsed.netloc.lower()
+        except ValueError:
+            return False
+        request_host = (self.headers.get("Host") or "").strip().lower()
+        return (
+            parsed.scheme in {"http", "https"}
+            and bool(request_host)
+            and origin_host == request_host
+        )
 
     def _form_origin_allowed(self) -> bool:
         origin = (self.headers.get("Origin") or "").strip()
@@ -1673,7 +1731,7 @@ button{{width:100%;min-height:48px;border:0;border-radius:11px;background:linear
             self._json(405, {"error": "GET or POST required"})
             return
         if path == "/gateway/logout" and self.command == "POST":
-            if not self._form_origin_allowed():
+            if not self._strict_same_origin():
                 self._audit("logout_origin_rejected", 403)
                 self._json(403, {"error": "same-origin browser request required"})
                 return
@@ -1745,7 +1803,9 @@ button{{width:100%;min-height:48px;border:0;border-radius:11px;background:linear
                 self._audit("route_denied", 403, role, reason="remote_backfill")
                 self._json(403, {"error": "remote backfill is disabled"})
                 return
-        if not route_permission(self.command, path, role, self.settings):
+        if not route_permission(
+            self.command, path, role, self.settings, query=urlsplit(self.path).query
+        ):
             self._audit("route_denied", 403, role)
             self._json(403, {"error": "route is not enabled for private Web ST"})
             return

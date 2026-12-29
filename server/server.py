@@ -62,6 +62,13 @@ from overnight_intraday_routes import OvernightIntradayRoutesMixin
 from options_routes import OptionsRoutesMixin
 from pulse_routes import PulseRoutesMixin
 from pulse_updates import PulseUpdates
+from quote_api import (
+    VALID_INTERVALS,
+    VALID_RANGES,
+    normalize_symbol,
+    validate_interval,
+    validate_range,
+)
 from 更新路由 import UpdateRoutesMixin, configure_updates, coordinator as _update_coordinator
 from pulse_layout import pulse_layout_probe
 from pulse_runtime import pulse_extras_pool as _pulse_extras_pool, pulse_side_pool as _pulse_side_pool, pulse_quote_pool as _pulse_quote_pool
@@ -437,7 +444,7 @@ def _macro_resolve_points(series_key, years=10, force_live=False):
     # 純 FRED（無 seed）
     if prov == 'fred':
         from datetime import date as _date, timedelta as _td
-        cosd = (_date.today() - _td(days=years * 366)).strftime('%Y-%m-%d')
+        cosd = (taipei_today() - _td(days=years * 366)).strftime('%Y-%m-%d')
         try:
             pts = _fetch_fred_csv(spec['id'], cosd, timeout=3, retries=1)
             return pts, (f'FRED {spec["id"]}' if pts else 'fred-empty')
@@ -818,7 +825,7 @@ def _extract_tw_stock_codes(rows):
 
 def _get_tw_universe():
     from datetime import date as _date
-    today = _date.today().strftime('%Y%m%d')
+    today = taipei_today().strftime('%Y%m%d')
     if _TW_UNIVERSE['date'] == today and _TW_UNIVERSE['codes']:
         return _TW_UNIVERSE['codes']
     codes = set()
@@ -864,7 +871,7 @@ def _extract_tw_name_pairs(rows, code_keys, name_keys):
 
 def _get_tw_names():
     from datetime import date as _date
-    today = _date.today().strftime('%Y%m%d')
+    today = taipei_today().strftime('%Y%m%d')
     if _TW_NAMES['date'] == today and _TW_NAMES['map']:
         return _TW_NAMES['map']
     
@@ -914,12 +921,9 @@ def _get_tw_names():
     return m
 
 
-def _safe_sym(s):
-    # 安全(v3.9 review):股票代號白名單,防止把惡意字元(/ @ : ? #)串進 Yahoo URL(SSRF)。
-    # 允許:英數 + 指數/期貨/市場常見符號 . ^ = - % _(如 ^TWII、GC=F、2330.TW、%5ETWOII)。
-    if not s or len(s) > 20:
-        return False
-    return all(c.isalnum() or c in '.^=-%_' for c in s)
+def _safe_sym(s: str) -> bool:
+    """驗證股票／指數／合成圖代號是否符合單次解碼後的嚴格白名單。"""
+    return normalize_symbol(s) is not None
 
 
 _TXF_STAMP_LOG = {}   # 'night:future' -> 最近一次記錄的 monotonic 秒數
@@ -1003,7 +1007,7 @@ _TECH_SECTORS = {'半導體業', '電腦及週邊設備業', '光電業', '通�
 
 def _get_tw_sectors(*, deadline=None):
     from datetime import date as _date
-    today = _date.today().strftime('%Y%m%d')
+    today = taipei_today().strftime('%Y%m%d')
     if _TW_SECTORS['date'] == today and _TW_SECTORS['map']:
         return _TW_SECTORS['map']
     m = dict(_TW_SECTORS['map'])
@@ -1081,7 +1085,7 @@ def _openapi_lookup_list(dataset_name, *, deadline=None):
     elif not lock.acquire(timeout=max(0, deadline - time.monotonic())):
         raise TimeoutError('官方資料快取鎖超過整體期限')
     try:
-        today = _date.today().strftime('%Y%m%d')
+        today = taipei_today().strftime('%Y%m%d')
         key = '__list__' + ds
         cached = _openapi_ds.get(key)
         if cached and cached[0] == today:
@@ -1427,7 +1431,7 @@ def _tw_index_closes(symbol: str, n: int = 30, dated=False) -> list:
         if rows:
             try:
                 last = _dt.strptime(rows[-1][0], '%Y-%m-%d').date()
-                allow_net = (_date.today() - last) > _td(days=5)
+                allow_net = (taipei_today() - last) > _td(days=5)
             except Exception:
                 allow_net = True
         else:
@@ -1444,7 +1448,7 @@ def _fmtqik_turnover(min_n: int = 12) -> list:
     """TWSE FMTQIK 近月（必要時補上月）日成交金額列：[{date, amount, index?, chg?}]。
        供 /pulse 量能量化；快取 30 分。失敗回 []。"""
     from datetime import date as _date, timedelta
-    today = _date.today()
+    today = taipei_today()
     key = f'fmtqik:v1:{today.strftime("%Y%m%d")}'
     c = _cache.get(key)
     if c is not None:
@@ -1676,7 +1680,15 @@ def _tw_sectors_body_complete(obj, day):
     /sectors 照單回傳，這些欄位就從畫面消失；不完整的內容一律當作未命中、重新計算。"""
     return (isinstance(obj, dict) and bool(obj.get('sectors')) and obj.get('date') == day
             and obj.get('source') == 'TWSE MI_INDEX IND' and 'prevSession' in obj)
-_pool  = ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix='yf')
+# Dedicated bounded pools: isolate low-latency quote fetches from heavy full-market scans.
+_QUOTE_WORKERS = max(16, MAX_WORKERS // 2)
+_QUOTE_MAX_IN_FLIGHT = max(256, _QUOTE_WORKERS * 16)
+_SCAN_WORKERS = max(8, MAX_WORKERS // 2)
+_SCAN_MAX_IN_FLIGHT = max(64, _SCAN_WORKERS * 4)
+_quote_pool = BoundedExecutor(_QUOTE_WORKERS, _QUOTE_MAX_IN_FLIGHT, prefix='yf-quote')
+_scan_pool = BoundedExecutor(_SCAN_WORKERS, _SCAN_MAX_IN_FLIGHT, prefix='yf-scan')
+# Keep _pool as an alias to the low-latency quote pool for backwards compatibility.
+_pool = _quote_pool
 # Pulse bounded executors live in pulse_runtime.py (imported as _pulse_*_pool).
 _fundamental_pool = BoundedExecutor(5, 10, prefix='fundamental')
 
@@ -2686,8 +2698,8 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
         elif p.startswith('/yf/batch'):
             self._handle_batch()
         elif p.startswith('/yf/'):
-            sym = unquote(p[4:].split('?')[0])
-            if not _safe_sym(sym): self._err('bad symbol', 400); return
+            sym = normalize_symbol(p[4:].split('?')[0])
+            if not sym: self._err('bad symbol', 400); return
             self._handle_single(sym)
         elif p.startswith('/etf-delta'):
             self._handle_etf_delta()
@@ -2698,8 +2710,8 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
         elif p == '/quote-batch' or p.startswith('/quote-batch?'):
             self._handle_quote_batch()
         elif p.startswith('/quote/'):
-            sym = unquote(p[7:].split('?')[0])
-            if not _safe_sym(sym): self._err('bad symbol', 400); return
+            sym = normalize_symbol(p[7:].split('?')[0])
+            if not sym: self._err('bad symbol', 400); return
             self._handle_quote(sym)
         elif p.split('?')[0] in ('/daily-cache/refresh', '/daily-cache/cancel'):
             self._method_not_allowed('POST')
@@ -2734,13 +2746,16 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
             rest = unquote(p[9:].split('?')[0]).strip('/')
             self._handle_holders(rest)
         elif p.startswith('/keystats/'):
-            sym = unquote(p[10:].split('?')[0])
+            sym = normalize_symbol(p[10:].split('?')[0])
+            if not sym: self._err('bad symbol', 400); return
             self._handle_keystats(sym)
         elif p.startswith('/fundamental/'):
-            sym = unquote(p[13:].split('?')[0])
+            sym = normalize_symbol(p[13:].split('?')[0])
+            if not sym: self._err('bad symbol', 400); return
             self._handle_fundamental(sym)
         elif p.startswith('/valuation/'):
-            sym = unquote(p[11:].split('?')[0])
+            sym = normalize_symbol(p[11:].split('?')[0])
+            if not sym: self._err('bad symbol', 400); return
             self._handle_valuation(sym)
         elif p == '/marketflow' or p.startswith('/marketflow?'):
             self._handle_marketflow()
@@ -2911,6 +2926,8 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
                 'pulseOverview': _pulse_side_pool.status(),
                 'pulseQuotes': _pulse_quote_pool.status(),
                 'fundamental': _fundamental_pool.status(),
+                'quote': _quote_pool.status(),
+                'scan': _scan_pool.status(),
             }
             try:
                 import pulse_extras as _pe_health
@@ -3437,28 +3454,54 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
         except Exception as e:
             self._err('llm-gate: ' + str(e), 500)
 
-    def _handle_single(self, sym):
+    def _handle_single(self, sym: str) -> None:
+        """處理單一標的歷史 K 線查詢，驗證代號、range 與 interval 白名單。"""
+        clean_sym = normalize_symbol(sym)
+        if not clean_sym:
+            self._err('bad symbol', 400)
+            return
         qs = parse_qs(urlparse(self.path).query)
-        rng      = qs.get('range',    [None])[0]
-        interval = qs.get('interval', [None])[0]
-        _, data, _ = fetch_one(sym, rng, interval)
+        try:
+            rng = validate_range(qs.get('range', [None])[0])
+            interval = validate_interval(qs.get('interval', [None])[0])
+        except ValueError as exc:
+            self._err(str(exc), 400)
+            return
+        _, data, _ = fetch_one(clean_sym, rng, interval)
         if data:
             self._ok(data)
         else:
             self._err('fetch failed', 502)
 
-    def _handle_batch(self):
+    def _handle_batch(self) -> None:
+        """處理多標的批次歷史 K 線查詢，驗證所有代號、range 與 interval 白名單。"""
         qs = parse_qs(urlparse(self.path).query)
-        syms = [s.strip() for s in qs.get('syms', [''])[0].split(',') if s.strip()]
-        rng      = qs.get('range',    [None])[0]
-        interval = qs.get('interval', [None])[0]
+        raw_syms = [s.strip() for s in qs.get('syms', [''])[0].split(',') if s.strip()]
+        try:
+            rng = validate_range(qs.get('range', [None])[0])
+            interval = validate_interval(qs.get('interval', [None])[0])
+        except ValueError as exc:
+            self._err(str(exc), 400)
+            return
         # nocache=1 → bypass LRU. Used by wl_live_v3.js so watchlist polling
         # always gets fresh Yahoo data (LRUCache has no TTL).
-        nocache  = qs.get('nocache',  ['0'])[0] == '1'
-        if not syms:
-            self._ok(b'{}'); return
+        nocache = qs.get('nocache', ['0'])[0] == '1'
+        if not raw_syms:
+            self._ok(b'{}')
+            return
+        syms: list[str] = []
+        for raw_s in raw_syms:
+            norm_s = normalize_symbol(raw_s)
+            if not norm_s:
+                self._err(f'bad symbol: {raw_s[:32]}', 400)
+                return
+            syms.append(norm_s)
         results = {}
-        futures = {_pool.submit(fetch_one, s, rng, interval, nocache): s for s in syms}
+        futures = {}
+        for s in syms:
+            fut = _pool.submit(fetch_one, s, rng, interval, nocache)
+            if fut is not None:
+                futures[fut] = s
         for fut in as_completed(futures):
             req_sym = futures[fut]
             _ret_sym, data, _ = fut.result()
@@ -3681,7 +3724,11 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
                     continue
             return sym, None
         out = {}
-        futs = {_pool.submit(one, s): s for s in syms}
+        futs = {}
+        for s in syms:
+            fut = _pool.submit(one, s)
+            if fut is not None:
+                futs[fut] = s
         for f in as_completed(futs):
             try:
                 k, v = f.result()
@@ -4289,7 +4336,7 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
         """Legacy HTML scrape fallback (regex on Yahoo Finance quote page)."""
         out = {'symbol': sym, '_source': 'yahoo-html'}
         try:
-            url = f'https://finance.yahoo.com/quote/{sym}'
+            url = f'https://finance.yahoo.com/quote/{quote(sym, safe="")}'
             req = urllib.request.Request(url, headers=YF_HEADERS)
             with urllib.request.urlopen(req, timeout=12) as resp:
                 html = resp.read().decode('utf-8', 'replace')
@@ -4379,7 +4426,7 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
         import chip_api as ca
         clean = sym.removesuffix('.TWO').removesuffix('.TW').strip().upper()
         from datetime import date as _date
-        today = _date.today().strftime('%Y%m%d')
+        today = taipei_today().strftime('%Y%m%d')
         # 個股短快取（全市場表另有 30 分快照）
         key = f'chip:{clean}:{today}'
         c = _cache.get(key)
@@ -4400,7 +4447,7 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
         definition = intl.index_definition(symbol)
         if not definition:
             return None
-        cache_key = f'intl-fund:v1:{symbol}:{_date.today().isoformat()}'
+        cache_key = f'intl-fund:v1:{symbol}:{taipei_today().isoformat()}'
         cached = _cache.get(cache_key)
         if cached is not None:
             try:
@@ -4435,7 +4482,7 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
             member_stats[result_ticker or ticker] = stats
         if any(value != 'ok' for value in outcomes.values()):
             print('[fundamental] bounded outcomes', outcomes)
-        out = intl.build_index_fundamental(symbol, member_stats, as_of=_date.today().isoformat())
+        out = intl.build_index_fundamental(symbol, member_stats, as_of=taipei_today().isoformat())
         _cache.set(cache_key, json.dumps(out, ensure_ascii=False).encode('utf-8'), ttl=21600)
         return out
 
@@ -4454,7 +4501,7 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
         trace_started = time.perf_counter()
         _fundamental_trace('request_received', correlationId=trace_id, symbol=sym,
                            stateBefore='unclassified')
-        today = _date.today().strftime('%Y%m%d')
+        today = taipei_today().strftime('%Y%m%d')
         clean = sym.removesuffix('.TWO').removesuffix('.TW').strip().upper()
         # 籌碼集中度圖（__HOLDERS_2330__）
         try:
@@ -4709,7 +4756,7 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
            前端用此 EPS_ttm × 倍數 + 歷史股價算河流帶與便宜/昂貴百分位。"""
         from datetime import date as _date
         import international_fundamental as intl
-        today = _date.today().strftime('%Y%m%d')
+        today = taipei_today().strftime('%Y%m%d')
         clean = sym.removesuffix('.TWO').removesuffix('.TW').strip().upper()
         market = intl.market_of_symbol(sym)
         is_tw = market == 'TW'
@@ -4811,7 +4858,7 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
         except Exception:
             n = 8
         force = (qs.get('refresh', ['0'])[0] or '0') in ('1', 'true', 'yes')
-        key = f'movers:v4:{_date.today().strftime("%Y%m%d")}'
+        key = f'movers:v4:{taipei_today().strftime("%Y%m%d")}'
         if not force:
             c = _cache.get(key)
             if c is not None:
@@ -4847,7 +4894,7 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
             who = 'foreign'
         side = (qs.get('side', ['buy'])[0]).lower()
         n    = min(int(qs.get('n', ['30'])[0] or 30), 100)
-        today = _date.today()
+        today = taipei_today()
         # v2：快取列含 dealer；舊 v1 無自營商欄不可再用
         key = f'instrank:v2:{today.strftime("%Y%m%d")}'
         cached = _cache.get(key)
@@ -4936,7 +4983,7 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
         from datetime import date as _date, timedelta
         qs = parse_qs(urlparse(self.path).query)
         code = (qs.get('code', [''])[0]).removesuffix('.TWO').removesuffix('.TW').strip().upper()
-        today = _date.today()
+        today = taipei_today()
         key = f'events:{today.strftime("%Y%m%d")}:{code}'
         c = _cache.get(key)
         if c is not None:
@@ -5015,7 +5062,7 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
     # ── US: SPDR Select Sector ETFs（11 大產業）─────────────────
     def _handle_sectors_us(self, nocache=False):
         from datetime import date as _date
-        key = f'sectors:US:{_date.today().strftime("%Y%m%d")}'
+        key = f'sectors:US:{taipei_today().strftime("%Y%m%d")}'
         if not nocache:
             cached = _cache.get(key)
             if cached is not None:
@@ -5058,11 +5105,11 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
                 import sector_flow as _sf_us
                 flow = _sf_us.build_sector_flow(
                     sectors, market_scope='US_SECTOR_ETF_PROXY', source='Yahoo SPDR sector ETFs',
-                    as_of=_date.today().strftime('%Y-%m-%d'), proxy_basket=True)
+                    as_of=taipei_today().strftime('%Y-%m-%d'), proxy_basket=True)
                 sectors = flow.get('rows') or sectors
             except Exception:
                 flow = None
-            body = json.dumps({'date': _date.today().strftime('%Y-%m-%d'), 'market': 'US',
+            body = json.dumps({'date': taipei_today().strftime('%Y-%m-%d'), 'market': 'US',
                                'source': 'Yahoo SPDR sector ETFs', 'sectorFlow': flow,
                                'sectors': sectors}, ensure_ascii=False).encode()
             _cache.set(key, body)
@@ -5202,7 +5249,7 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
         ]
 
         for back in range(7):
-            d = _date.today() - timedelta(days=back)
+            d = taipei_today() - timedelta(days=back)
             date_str = d.strftime('%Y%m%d')
             key = f'sectors:{date_str}'
 
@@ -5287,19 +5334,19 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
                     import sector_flow as _sf_proxy
                     flow = _sf_proxy.build_sector_flow(
                         yahoo_sectors, market_scope='TW_PROXY_BASKET', source='yahoo-proxy',
-                        as_of=_date.today().strftime('%Y-%m-%d'), proxy_basket=True)
+                        as_of=taipei_today().strftime('%Y-%m-%d'), proxy_basket=True)
                     yahoo_sectors = flow.get('rows') or yahoo_sectors
                 except Exception:
                     flow = None
                 out = {
-                    'date': _date.today().strftime('%Y-%m-%d'),
+                    'date': taipei_today().strftime('%Y-%m-%d'),
                     'market': 'TW',
                     'sectors': yahoo_sectors,
                     'sectorFlow': flow,
                     '_source': 'yahoo-proxy',
                 }
                 body = json.dumps(out, ensure_ascii=False).encode()
-                _cache.set(f'sectors:TW:yahoo:{_date.today().strftime("%Y%m%d")}', body)
+                _cache.set(f'sectors:TW:yahoo:{taipei_today().strftime("%Y%m%d")}', body)
                 self._ok(body)
                 return
         except Exception as e:
@@ -5468,63 +5515,72 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
             return {}
 
     def _focus_scan_pool(self, yf_by_code, mkt, name_map):
-        """平行抓 Yahoo K 線 → _calc_ind + _focus_score；回 (buy[], short[], scanned)。"""
+        """平行抓 Yahoo K 線 → _calc_ind + _focus_score；使用獨立掃描池避免排擠即時報價。"""
         buy, short, scanned = [], [], 0
-        futures = {_pool.submit(fetch_one, yf): code for code, yf in yf_by_code.items()}
-        for fut in as_completed(futures):
-            code = futures[fut]
-            try:
-                sym, data, _ = fut.result()
-            except Exception:
-                continue
-            if not data:
-                continue
-            try:
-                res = (json.loads(data).get('chart', {}).get('result', [{}])[0])
-                ts = res.get('timestamp') or []
-                q = (res.get('indicators', {}).get('quote') or [{}])[0]
-                meta = res.get('meta', {})
-                if len(ts) < 70:
+        items = list(yf_by_code.items())
+        chunk_size = max(
+            1, getattr(_scan_pool, 'status', lambda: {})().get('maxInFlight', len(items) or 1)
+        )
+        for start_idx in range(0, len(items), chunk_size):
+            futures = {}
+            for code, yf in items[start_idx:start_idx + chunk_size]:
+                fut = _scan_pool.submit(fetch_one, yf)
+                if fut is not None:
+                    futures[fut] = code
+            for fut in as_completed(futures):
+                code = futures[fut]
+                try:
+                    sym, data, _ = fut.result()
+                except Exception:
                     continue
-                rc = q.get('close') or []; rh = q.get('high') or []; rl = q.get('low') or []; rv = q.get('volume') or []
-                closes, highs, lows, vols, tv = [], [], [], [], []
-                for k in range(min(len(ts), len(rc))):
-                    cc = rc[k]
-                    if cc is None:
+                if not data:
+                    continue
+                try:
+                    res = (json.loads(data).get('chart', {}).get('result', [{}])[0])
+                    ts = res.get('timestamp') or []
+                    q = (res.get('indicators', {}).get('quote') or [{}])[0]
+                    meta = res.get('meta', {})
+                    if len(ts) < 70:
                         continue
-                    closes.append(cc)
-                    highs.append(rh[k] if k < len(rh) and rh[k] is not None else cc)
-                    lows.append(rl[k] if k < len(rl) and rl[k] is not None else cc)
-                    vols.append(rv[k] if k < len(rv) and rv[k] is not None else 0)
-                    tv.append(ts[k])
-                if len(closes) < 70:
+                    rc = q.get('close') or []; rh = q.get('high') or []; rl = q.get('low') or []; rv = q.get('volume') or []
+                    closes, highs, lows, vols, tv = [], [], [], [], []
+                    for k in range(min(len(ts), len(rc))):
+                        cc = rc[k]
+                        if cc is None:
+                            continue
+                        closes.append(cc)
+                        highs.append(rh[k] if k < len(rh) and rh[k] is not None else cc)
+                        lows.append(rl[k] if k < len(rl) and rl[k] is not None else cc)
+                        vols.append(rv[k] if k < len(rv) and rv[k] is not None else 0)
+                        tv.append(ts[k])
+                    if len(closes) < 70:
+                        continue
+                    rmt = meta.get('regularMarketTime'); rmp = meta.get('regularMarketPrice')
+                    if rmt and isinstance(rmp, (int, float)) and rmp > 0 and tv and rmt - tv[-1] > 20 * 3600:
+                        sv = sum(vols[-5:]) / 5 if len(vols) >= 5 else 0
+                        closes.append(float(rmp)); highs.append(float(rmp)); lows.append(float(rmp)); vols.append(sv)
+                    scanned += 1
+                    ind = self._calc_ind(closes, highs, lows, vols)
+                    bscore, bsig, sscore, ssig = self._focus_score(ind)
+                    clean = str(code).removesuffix('.TWO').removesuffix('.TW')
+                    name = (name_map.get(clean)
+                            or meta.get('shortName')
+                            or meta.get('symbol')
+                            or clean)
+                    base = {
+                        'sym': clean,
+                        'name': name,
+                        'mkt': mkt,
+                        'close': round(ind['close'], 2),
+                        'changePct': round(ind['changePct'], 2),
+                        'rsi14': round(ind['rsi14'], 1) if ind['rsi14'] else None,
+                    }
+                    if bscore >= 3 and bscore > sscore:
+                        r = dict(base); r['score'] = round(bscore, 1); r['signals'] = bsig; buy.append(r)
+                    elif sscore >= 3 and sscore > bscore:
+                        r = dict(base); r['score'] = round(sscore, 1); r['signals'] = ssig; short.append(r)
+                except Exception:
                     continue
-                rmt = meta.get('regularMarketTime'); rmp = meta.get('regularMarketPrice')
-                if rmt and isinstance(rmp, (int, float)) and rmp > 0 and tv and rmt - tv[-1] > 20 * 3600:
-                    sv = sum(vols[-5:]) / 5 if len(vols) >= 5 else 0
-                    closes.append(float(rmp)); highs.append(float(rmp)); lows.append(float(rmp)); vols.append(sv)
-                scanned += 1
-                ind = self._calc_ind(closes, highs, lows, vols)
-                bscore, bsig, sscore, ssig = self._focus_score(ind)
-                clean = str(code).removesuffix('.TWO').removesuffix('.TW')
-                name = (name_map.get(clean)
-                        or meta.get('shortName')
-                        or meta.get('symbol')
-                        or clean)
-                base = {
-                    'sym': clean,
-                    'name': name,
-                    'mkt': mkt,
-                    'close': round(ind['close'], 2),
-                    'changePct': round(ind['changePct'], 2),
-                    'rsi14': round(ind['rsi14'], 1) if ind['rsi14'] else None,
-                }
-                if bscore >= 3 and bscore > sscore:
-                    r = dict(base); r['score'] = round(bscore, 1); r['signals'] = bsig; buy.append(r)
-                elif sscore >= 3 and sscore > bscore:
-                    r = dict(base); r['score'] = round(sscore, 1); r['signals'] = ssig; short.append(r)
-            except Exception:
-                continue
         buy.sort(key=lambda x: (-x['score'], -(x['changePct'] or 0)))
         short.sort(key=lambda x: (-x['score'], (x['changePct'] or 0)))
         return buy, short, scanned
@@ -6536,7 +6592,9 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
 
     # ── 總經數據 (v3.9 P4) + MacroMicro 追蹤圖 (v4.1) ─────────
     def _handle_macro_backfill(self):
+        """透過背景任務佇列（coalesce）排程融資比回補，避免重複啟動裸執行緒。"""
         from datetime import date
+        import job_queue
         try:
             body = self._read_json_body(max_bytes=16 * 1024)
             qs = parse_qs(urlparse(self.path).query)
@@ -6550,17 +6608,40 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
             self._err('回補起日須為 YYYY-MM-DD，步長須為整數。', 400)
             return
 
-        def _run():
-            try:
-                import macro_track as mt
-                count = mt.backfill_margin_mix(start_date, step_days=step)
-                _macro_cache_invalidate()
-                print('[macro_track] 融資比回補完成', count)
-            except Exception as exc:
-                print('[macro_track] 融資比回補失敗', exc)
+        def _run() -> dict:
+            import macro_track as mt
+            count = mt.backfill_margin_mix(start_date, step_days=step)
+            _macro_cache_invalidate()
+            print('[macro_track] 融資比回補完成', count)
+            return {'count': count, 'start': start, 'step': step}
 
-        threading.Thread(target=_run, daemon=True).start()
-        self._ok(json.dumps({'ok': True, 'started': True, 'start': start, 'step': step}).encode())
+        try:
+            queued = job_queue.submit(
+                'macro-backfill-mix',
+                _run,
+                coalesce=True,
+                meta={'start': start, 'step': step},
+                timeout=600,
+            )
+        except job_queue.QueueFull as exc:
+            self._err(str(exc), 429)
+            return
+
+        coalesced = bool(queued.get('skipped') or queued.get('coalesced'))
+        payload = {
+            'ok': True,
+            'started': not coalesced,
+            'queued': not coalesced,
+            'coalesced': coalesced,
+            'start': start,
+            'step': step,
+        }
+        if coalesced:
+            payload['reason'] = queued.get('reason') or 'running'
+        job_info = queued.get('job')
+        if isinstance(job_info, dict) and job_info.get('jobId'):
+            payload['jobId'] = job_info['jobId']
+        self._ok(json.dumps(payload, ensure_ascii=False).encode('utf-8'))
 
     def _handle_macro(self, series):
         from datetime import date as _date, timedelta as _td
@@ -6682,47 +6763,56 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
             try: return float(x)
             except Exception: return None
 
-        # ── 1) 技術面：平行抓 K 線 + _calc_ind，先篩出 survivors ──
+        # ── 1) 技術面：平行抓 K 線 + _calc_ind，先篩出 survivors（使用獨立掃描池避免排擠即時報價）──
         survivors = []
-        futures = {_pool.submit(fetch_one, s if s.endswith(('.TW', '.TWO')) else s + '.TW'): s for s in syms}
-        for fut in as_completed(futures):
-            sym, data, _ = fut.result()
-            if not data:
-                continue
-            try:
-                parsed = json.loads(data)
-                res = parsed.get('chart', {}).get('result', [{}])[0]
-                ts = res.get('timestamp') or []
-                q = (res.get('indicators', {}).get('quote') or [{}])[0]
-                meta = res.get('meta', {})
-                raw_c = q.get('close') or []
-                if len(ts) < 70:
+        scan_pool = globals().get('_scan_pool', _pool)
+        chunk_size = max(
+            1, getattr(scan_pool, 'status', lambda: {})().get('maxInFlight', len(syms) or 1)
+        )
+        for start_idx in range(0, len(syms), chunk_size):
+            futures = {}
+            for s in syms[start_idx:start_idx + chunk_size]:
+                fut = scan_pool.submit(fetch_one, s if s.endswith(('.TW', '.TWO')) else s + '.TW')
+                if fut is not None:
+                    futures[fut] = s
+            for fut in as_completed(futures):
+                sym, data, _ = fut.result()
+                if not data:
                     continue
-                closes, highs, lows, vols = [], [], [], []
-                rh, rl, rv = q.get('high') or [], q.get('low') or [], q.get('volume') or []
-                for i in range(min(len(ts), len(raw_c))):
-                    c = raw_c[i]
-                    if c is None: continue
-                    closes.append(c)
-                    highs.append(rh[i] if i < len(rh) and rh[i] is not None else c)
-                    lows.append(rl[i] if i < len(rl) and rl[i] is not None else c)
-                    vols.append(rv[i] if i < len(rv) and rv[i] is not None else 0)
-                if len(closes) < 70:
+                try:
+                    parsed = json.loads(data)
+                    res = parsed.get('chart', {}).get('result', [{}])[0]
+                    ts = res.get('timestamp') or []
+                    q = (res.get('indicators', {}).get('quote') or [{}])[0]
+                    meta = res.get('meta', {})
+                    raw_c = q.get('close') or []
+                    if len(ts) < 70:
+                        continue
+                    closes, highs, lows, vols = [], [], [], []
+                    rh, rl, rv = q.get('high') or [], q.get('low') or [], q.get('volume') or []
+                    for i in range(min(len(ts), len(raw_c))):
+                        c = raw_c[i]
+                        if c is None: continue
+                        closes.append(c)
+                        highs.append(rh[i] if i < len(rh) and rh[i] is not None else c)
+                        lows.append(rl[i] if i < len(rl) and rl[i] is not None else c)
+                        vols.append(rv[i] if i < len(rv) and rv[i] is not None else 0)
+                    if len(closes) < 70:
+                        continue
+                    ind = self._calc_ind(closes, highs, lows, vols)
+                    # 漲跌% 同樣改以官方昨收為基準(避免資料缺口/除權息造成離譜值)
+                    _pc = _yf_prevclose(meta, allow_chart_prev=False)
+                    if _pc and _pc > 0:
+                        ind['changePct'] = round((closes[-1] - _pc) / _pc * 100, 2)
+                    if not self._screen3_tech(tech, ind):
+                        continue
+                    survivors.append({
+                        'sym': sym.removesuffix('.TWO').removesuffix('.TW'),
+                        'name': _get_tw_names().get(sym.removesuffix('.TWO').removesuffix('.TW')) or meta.get('shortName') or meta.get('symbol') or sym,
+                        'ind': ind,
+                    })
+                except Exception:
                     continue
-                ind = self._calc_ind(closes, highs, lows, vols)
-                # 漲跌% 同樣改以官方昨收為基準(避免資料缺口/除權息造成離譜值)
-                _pc = _yf_prevclose(meta, allow_chart_prev=False)
-                if _pc and _pc > 0:
-                    ind['changePct'] = round((closes[-1] - _pc) / _pc * 100, 2)
-                if not self._screen3_tech(tech, ind):
-                    continue
-                survivors.append({
-                    'sym': sym.removesuffix('.TWO').removesuffix('.TW'),
-                    'name': _get_tw_names().get(sym.removesuffix('.TWO').removesuffix('.TW')) or meta.get('shortName') or meta.get('symbol') or sym,
-                    'ind': ind,
-                })
-            except Exception:
-                continue
 
         # 欄位補齊不由篩選是否啟用決定；缺值保留，篩選另行套用。
         from 三合一選股 import enrich_results

@@ -15,16 +15,18 @@ import math
 import os
 import sys
 import time
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from . import http_client
     from .deadline import BoundedExecutor, Deadline, collect_named
+    from .exchange_source_dates import taipei_today
     from .sector_flow import is_twse_industry_index
 except ImportError:
     import http_client
     from deadline import BoundedExecutor, Deadline, collect_named
+    from exchange_source_dates import taipei_today
     from sector_flow import is_twse_industry_index
 
 if getattr(sys, 'frozen', False):
@@ -72,11 +74,11 @@ def _cache_set(key: str, val: Any):
 
 def fetch_sectors_light(ttl: float = 300) -> Optional[Dict[str, Any]]:
     """TWSE MI_INDEX IND → [{name, changePct, close}]。"""
-    ck = f'sectors:{date.today().isoformat()}'
+    today = taipei_today()
+    ck = f'sectors:{today.isoformat()}'
     hit = _cache_get(ck, ttl)
     if hit is not None:
         return hit
-    today = date.today()
     for back in range(0, 8):
         dd = (today - timedelta(days=back)).strftime('%Y%m%d')
         for url in (
@@ -204,11 +206,11 @@ def compute_tx_oi(by_day: Dict[str, list]) -> Optional[Dict[str, Any]]:
 
 def fetch_tx_oi(ttl: float = 600) -> Optional[Dict[str, Any]]:
     """FinMind TaiwanFuturesDaily TX：近月同契約日盤 OI 與日變化。"""
-    ck = f'txoi:{date.today().isoformat()}'
+    end = taipei_today()
+    ck = f'txoi:{end.isoformat()}'
     hit = _cache_get(ck, ttl)
     if hit is not None:
         return hit
-    end = date.today()
     start = end - timedelta(days=21)
     url = (
         'https://api.finmindtrade.com/api/v4/data?dataset=TaiwanFuturesDaily'
@@ -259,7 +261,7 @@ def aggregate_sbl_rows(rows: list, ds: str = '', title: Any = None) -> Optional[
         ds = f'{ds[:4]}-{ds[4:6]}-{ds[6:8]}'
     return {
         'ok': True,
-        'date': ds or date.today().isoformat(),
+        'date': ds or taipei_today().isoformat(),
         'marginSellQty': margin_qty,
         'marginSellAmt': margin_amt,
         'sblSellQty': sbl_qty,
@@ -273,7 +275,7 @@ def aggregate_sbl_rows(rows: list, ds: str = '', title: Any = None) -> Optional[
 
 def fetch_sbl_sell(ttl: float = 600) -> Optional[Dict[str, Any]]:
     """TWSE TWTASU：當日融券賣出／借券賣出成交量值 → 全市場合計。"""
-    ck = f'sbl:{date.today().isoformat()}'
+    ck = f'sbl:{taipei_today().isoformat()}'
     hit = _cache_get(ck, ttl)
     if hit is not None:
         return hit
@@ -348,7 +350,7 @@ def count_nhnl(closes_map: Dict[str, List[float]], min_bars: int = NHNL_MIN_BARS
 
 def fetch_nhnl_sample(ttl: float = 3600) -> Optional[Dict[str, Any]]:
     """流動性樣本 250 日新高／新低。優先 market.db；否則 Yahoo（需 ≥250 根）。"""
-    ck = f'nhnl:{date.today().isoformat()}'
+    ck = f'nhnl:{taipei_today().isoformat()}'
     hit = _cache_get(ck, ttl)
     if hit is not None:
         return hit

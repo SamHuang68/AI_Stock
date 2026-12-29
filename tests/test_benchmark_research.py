@@ -27,8 +27,8 @@ def tearDownModule():
 class BenchmarkResearchTest(unittest.TestCase):
     def setUp(self):
         self.today = date(2026, 10, 13)
-        clock = mock.patch.object(br, 'date', wraps=date)
-        clock.start().today.return_value = self.today
+        clock = mock.patch.object(br, 'taipei_today', return_value=self.today)
+        clock.start()
         self.addCleanup(clock.stop)
 
     def test_parses_official_openapi_roc_dates(self):

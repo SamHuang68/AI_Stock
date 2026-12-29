@@ -37,6 +37,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import etf_paths
 from ETF更新診斷 import UpdateTrace
 from atomic_store import atomic_write_json
+from exchange_source_dates import taipei_today
 
 # ── ETF 下載為 I/O 工作；並行度由環境與遠端限制共同決定 ────────────
 MAX_WORKERS  = 32         # 10 檔 ETF × 多來源 fallback，給寬鬆並發
@@ -544,7 +545,7 @@ def backfill(days: int) -> bool:
     if days != 1:
         print('無法回補歷史：目前來源只提供最新持股；原歷史檔保留，請靠每日更新累積。')
         return False
-    return run(datetime.date.today())
+    return run(taipei_today())
 
 
 # ── 入口 ──────────────────────────────────────────────────────────
@@ -560,11 +561,11 @@ if __name__ == '__main__':
         success = backfill(args.backfill)
     elif args.date:
         day = datetime.date.fromisoformat(args.date)
-        if day != datetime.date.today():
+        if day != taipei_today():
             print('無法指定歷史或未來收集日：目前來源只提供最新持股，原歷史檔保留。')
             success = False
         else:
             success = run(day)
     else:
-        success = run(datetime.date.today())
+        success = run(taipei_today())
     raise SystemExit(0 if success else 2)

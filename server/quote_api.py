@@ -7,9 +7,10 @@ configure() 由 server 啟動時注入 cache／src_record，避免循環 import�
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any, Callable, Dict, Optional, Tuple
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import chart_registry as cr
 try:
@@ -74,8 +75,84 @@ def _resolve_macro_id(sym_up: str) -> Optional[str]:
     return None
 
 
+_SYMBOL_RE = re.compile(r'^[A-Za-z0-9^_][A-Za-z0-9^._=-]{0,31}$')
+
+VALID_RANGES: frozenset[str] = frozenset({
+    '1d', '2d', '5d', '1mo', '3mo', '6mo',
+    '1y', '2y', '3y', '5y', '10y', '15y', '20y', 'ytd', 'max',
+})
+
+VALID_INTERVALS: frozenset[str] = frozenset({
+    '1m', '2m', '5m', '15m', '30m', '60m', '90m', '1h',
+    '1d', '5d', '1wk', '1mo', '3mo',
+})
+
+
+def normalize_symbol(raw: Optional[str]) -> Optional[str]:
+    """Single-decode and strictly validate a market or synthetic chart symbol.
+
+    Performs exactly one URL ``unquote`` so double-encoded payloads (e.g.
+    ``%252F``) retain ``%`` and fail the whitelist regex. Returns the cleaned
+    symbol string, or ``None`` if invalid.
+    """
+    if raw is None or not isinstance(raw, str):
+        return None
+    sym = unquote(raw).strip()
+    if not sym or '..' in sym:
+        return None
+    if not _SYMBOL_RE.fullmatch(sym):
+        return None
+    return sym
+
+
+def validate_range(raw: Optional[str]) -> Optional[str]:
+    """Validate a chart ``range`` query parameter against ``VALID_RANGES``.
+
+    Returns ``None`` when ``raw`` is ``None`` or blank, or the normalized
+    lowercase range string if valid. Raises ``ValueError`` otherwise.
+    """
+    if raw is None:
+        return None
+    val = str(raw).strip().lower()
+    if not val:
+        return None
+    if val not in VALID_RANGES:
+        raise ValueError(f'invalid range: {raw!r}')
+    return val
+
+
+def validate_interval(raw: Optional[str]) -> Optional[str]:
+    """Validate a chart ``interval`` query parameter against ``VALID_INTERVALS``.
+
+    Returns ``None`` when ``raw`` is ``None`` or blank, or the normalized
+    lowercase interval string if valid. Raises ``ValueError`` otherwise.
+    """
+    if raw is None:
+        return None
+    val = str(raw).strip().lower()
+    if not val:
+        return None
+    if val not in VALID_INTERVALS:
+        raise ValueError(f'invalid interval: {raw!r}')
+    return val
+
+
 def fetch_one(sym, rng=None, interval=None, nocache=False) -> Tuple[str, Any, bool]:
     """回 (symbol, data_bytes_or_dict_or_None, from_cache)。"""
+    norm_sym = normalize_symbol(str(sym) if sym is not None else None)
+    if not norm_sym:
+        if log:
+            log.warning('fetch_one rejected invalid symbol: %r', sym)
+        return str(sym or ''), None, False
+    try:
+        rng = validate_range(rng)
+        interval = validate_interval(interval)
+    except ValueError as e:
+        if log:
+            log.warning('fetch_one rejected invalid query param for %s: %s', norm_sym, e)
+        return norm_sym, None, False
+    sym = norm_sym
+
     cache = _CFG['cache']
     src_record: Optional[Callable] = _CFG['src_record']
     yf_headers = _CFG['yf_headers'] or {}
@@ -149,6 +226,13 @@ def fetch_one(sym, rng=None, interval=None, nocache=False) -> Tuple[str, Any, bo
 
     rng = rng or yf_range
     interval = interval or yf_interval
+    try:
+        rng = validate_range(rng) or '5y'
+        interval = validate_interval(interval) or '1d'
+    except ValueError as e:
+        if log:
+            log.warning('fetch_one rejected invalid effective param for %s: %s', sym, e)
+        return sym, None, False
     cache_key = f'{sym}|{interval}|{rng}'
     if cache is not None and not nocache:
         cached = cache.get(cache_key)
@@ -162,8 +246,9 @@ def fetch_one(sym, rng=None, interval=None, nocache=False) -> Tuple[str, Any, bo
         candidates = [sym]
     _t0 = time.time()
     for candidate in candidates:
+        encoded_candidate = quote(candidate, safe='')
         for base in ('query1', 'query2'):
-            url = f'https://{base}.finance.yahoo.com/v8/finance/chart/{candidate}?interval={interval}&range={rng}'
+            url = f'https://{base}.finance.yahoo.com/v8/finance/chart/{encoded_candidate}?interval={interval}&range={rng}'
             try:
                 data = http_client.fetch_bytes(
                     url, headers=yf_headers, timeout=15, retries=0
