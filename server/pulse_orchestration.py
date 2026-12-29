@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import threading
 import time
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass
@@ -659,9 +658,13 @@ def build_pulse_payload(handler, path: str, *, job_id=None, publication_guard=No
             except Exception as e:
                 _ohlc_box['err'] = e
 
-        th = threading.Thread(target=_ohlc_job, daemon=True)
-        th.start()
-        th.join(3.0)
+        pool = _deps.pulse_side_pool
+        if pool is not None:
+            fut = pool.submit(_ohlc_job)
+            if fut is not None:
+                collect_named({'twii_ohlc': fut}, timeout=3.0, executor=pool)
+        else:
+            _ohlc_job()
         if _ohlc_box['data']:
             try:
                 res = (json.loads(_ohlc_box['data']).get('chart') or {}).get('result') or []

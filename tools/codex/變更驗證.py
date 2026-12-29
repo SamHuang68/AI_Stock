@@ -14,9 +14,11 @@ import shutil
 import subprocess
 import sys
 import time
+from typing import Any, Iterable
 
 SCHEMA = 1
 LOADED_SOURCE_SHA = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+SYNTAX_GUARD_PREFIXES = ('server/', 'scripts/')
 
 
 def gate_module():
@@ -82,6 +84,151 @@ def case_command(root, case):
     require(kind == 'syntax' and all(t in case['inputs'] for t in targets), '不支援的案例類型或缺少語法輸入。')
     require(all(t.endswith('.py') for t in targets), '語法檢查僅解析明列 Python 檔案。')
     return ['syntax', *targets]
+
+
+def _extract_test_consumers(test_path: Path) -> tuple[set[str], list[list[str]]]:
+    """Parse a test file with AST and return imported module names and runpy string literals.
+
+    Args:
+        test_path: Absolute path to a Python test file under ``tests/``.
+
+    Returns:
+        A tuple of ``(imported_modules, runpy_path_literals)``, where
+        ``imported_modules`` contains dotted module names referenced via
+        ``import``, ``from ... import ...``, or ``runpy.run_module(...)``, and
+        ``runpy_path_literals`` holds string-constant lists extracted from each
+        ``runpy.run_path(...)`` call.
+    """
+    try:
+        source = test_path.read_text(encoding='utf-8-sig')
+        tree = ast.parse(source, filename=str(test_path))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return set(), []
+
+    imported: set[str] = set()
+    runpy_paths: list[list[str]] = []
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name:
+                    imported.add(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            if node.module:
+                imported.add(node.module)
+                for alias in node.names:
+                    if alias.name and alias.name != '*':
+                        imported.add(f'{node.module}.{alias.name}')
+        elif isinstance(node, ast.Call):
+            func = node.func
+            call_name = ''
+            if isinstance(func, ast.Attribute):
+                call_name = func.attr
+            elif isinstance(func, ast.Name):
+                call_name = func.id
+            if call_name not in ('run_path', 'run_module'):
+                continue
+            literals = [
+                sub.value
+                for arg in (*node.args, *(kw.value for kw in node.keywords))
+                for sub in ast.walk(arg)
+                if isinstance(sub, ast.Constant) and isinstance(sub.value, str) and sub.value
+            ]
+            if call_name == 'run_module':
+                imported.update(literals)
+            elif literals:
+                runpy_paths.append(literals)
+
+    return imported, runpy_paths
+
+
+def _test_consumes_module(
+    rel_path: str,
+    imported: set[str],
+    runpy_paths: list[list[str]],
+) -> bool:
+    """Return True if a parsed test file directly imports or runs ``rel_path``."""
+    pure = PurePosixPath(rel_path)
+    parts = pure.with_suffix('').parts
+    if not parts:
+        return False
+    dotted = '.'.join(parts)
+    tail_dotted = '.'.join(parts[1:]) if len(parts) > 1 and pure.stem != '__init__' else ''
+    candidates = [dotted] + ([tail_dotted] if tail_dotted else [])
+    for candidate in candidates:
+        if candidate in imported or any(mod.startswith(candidate + '.') for mod in imported):
+            return True
+
+    normalized_rel = pure.as_posix()
+    filename = pure.name
+    for literals in runpy_paths:
+        normalized_literals = [lit.replace('\\', '/') for lit in literals]
+        if any(normalized_rel in lit or lit.endswith('/' + normalized_rel) for lit in normalized_literals):
+            return True
+        if any(lit == filename or lit.endswith('/' + filename) for lit in normalized_literals):
+            return True
+    return False
+
+
+def check_syntax_only_consumers(
+    repo_root: Path,
+    plan: dict[str, Any],
+    changed_files: Iterable[str],
+) -> dict[str, list[str]]:
+    """Detect changed server/scripts Python modules covered only by syntax cases despite test consumers.
+
+    Args:
+        repo_root: Root directory of the repository being validated.
+        plan: Parsed targeted validation plan dictionary.
+        changed_files: Relative POSIX paths of changed files in scope.
+
+    Returns:
+        Mapping from offending module path to sorted list of test consumer
+        relative paths under ``tests/``. Empty when coverage is acceptable.
+    """
+    cases = plan.get('cases') or []
+    syntax_covered: set[str] = set()
+    non_syntax_covered: set[str] = set()
+    for case in cases:
+        if not isinstance(case, dict):
+            continue
+        kind = case.get('kind')
+        case_changes = case.get('changes') or []
+        case_inputs = case.get('inputs') or []
+        if kind == 'syntax':
+            syntax_covered.update(name for name in case_changes if isinstance(name, str))
+        else:
+            non_syntax_covered.update(name for name in case_changes if isinstance(name, str))
+            non_syntax_covered.update(name for name in case_inputs if isinstance(name, str))
+
+    syntax_only_targets = sorted(
+        name for name in set(changed_files)
+        if name.endswith('.py')
+        and name.startswith(SYNTAX_GUARD_PREFIXES)
+        and name in syntax_covered
+        and name not in non_syntax_covered
+    )
+    if not syntax_only_targets:
+        return {}
+
+    tests_dir = Path(repo_root).resolve() / 'tests'
+    if not tests_dir.is_dir():
+        return {}
+
+    violations: dict[str, list[str]] = {}
+    root_resolved = Path(repo_root).resolve()
+    for test_path in sorted(tests_dir.rglob('*.py')):
+        if '__pycache__' in test_path.parts or test_path.is_symlink():
+            continue
+        imported, runpy_paths = _extract_test_consumers(test_path)
+        if not imported and not runpy_paths:
+            continue
+        rel_test = test_path.relative_to(root_resolved).as_posix()
+        for target in syntax_only_targets:
+            if _test_consumes_module(target, imported, runpy_paths):
+                violations.setdefault(target, []).append(rel_test)
+
+    return {module: sorted(consumers) for module, consumers in sorted(violations.items())}
 
 
 def read_plan(root, plan_path, *, base_root=None, target_commit=None):
@@ -154,6 +301,10 @@ def read_plan(root, plan_path, *, base_root=None, target_commit=None):
                               for item in deleted]}]}}, command, absolute_inputs, root)
         covered.update(impacts)
     require(not changed - covered, '尚未對應驗證的變更，拒絕自動擴成全套：' + ', '.join(sorted(changed - covered)))
+    syntax_violations = check_syntax_only_consumers(root, plan, changed)
+    if syntax_violations:
+        detail = '; '.join(f'{mod} -> {", ".join(consumers)}' for mod, consumers in syntax_violations.items())
+        raise ValueError('以下變更模組已有直接測試消費端，不可僅以 syntax 驗證：' + detail)
     plan['_context'] = {'baseCommit': base, 'commit': commit, 'tree': git(context, 'rev-parse', commit + '^{tree}'), 'changedFiles': sorted(changed)}
     plan.update(plan['_context'])
     return plan
@@ -241,16 +392,83 @@ def run_plan(root, plan_path, evidence_dir, *, base_root=None, target_commit=Non
     return {'schemaVersion': SCHEMA, 'status': 'passed', **plan['_context'], 'cases': results}
 
 
-def restore_ci_receipts(evidence, artifact_name):
-    """取同倉庫已完成 ci 的案例收據；成功可沿用，失敗紀錄保留以阻擋盲目重跑。"""
+def _current_ci_branches(
+    branch: str | None = None,
+    base_branch: str | None = None,
+) -> tuple[str, str]:
+    """Resolve current branch and base lineage branch from arguments or GitHub Actions env."""
+    resolved_branch = (branch or '').strip()
+    if not resolved_branch:
+        head_ref = os.environ.get('GITHUB_HEAD_REF', '').strip()
+        if head_ref:
+            resolved_branch = head_ref
+        else:
+            ref = os.environ.get('GITHUB_REF', '').strip()
+            ref_name = os.environ.get('GITHUB_REF_NAME', '').strip()
+            if ref_name and not ref.startswith('refs/pull/'):
+                resolved_branch = ref_name
+    resolved_base = (base_branch or os.environ.get('GITHUB_BASE_REF', '') or 'main').strip()
+    return resolved_branch, resolved_base
+
+
+def _prioritize_ci_runs(
+    runs: list[dict[str, Any]],
+    repository: str,
+    current_branch: str,
+    base_branch: str,
+) -> list[dict[str, Any]]:
+    """Filter and rank completed CI runs by branch lineage and conclusion.
+
+    Same-branch runs are prioritized first (passing before failing), followed by
+    passing runs from the base/lineage branch. Unrelated feature/PR branches and
+    base-branch failures (when validating a different branch) are excluded so
+    unrelated PR receipts never pollute the cache or short-circuit lookup.
+    """
+    ranked: list[tuple[int, int, dict[str, Any]]] = []
+    for index, run in enumerate(runs):
+        conclusion = run.get('conclusion')
+        if (conclusion not in ('success', 'failure')
+                or run.get('event') not in ('push', 'pull_request')
+                or (run.get('head_repository') or {}).get('full_name') != repository):
+            continue
+        head_branch = (run.get('head_branch') or '').strip()
+        if head_branch:
+            if current_branch:
+                if head_branch == current_branch:
+                    tier = 0 if conclusion == 'success' else 1
+                elif head_branch == base_branch and conclusion == 'success':
+                    tier = 2
+                else:
+                    continue
+            else:
+                if head_branch == base_branch:
+                    tier = 0 if conclusion == 'success' else 2
+                elif conclusion == 'success':
+                    tier = 1
+                else:
+                    continue
+        else:
+            tier = 3 if conclusion == 'success' else 4
+        ranked.append((tier, index, run))
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in ranked]
+
+
+def restore_ci_receipts(
+    evidence: Path,
+    artifact_name: str,
+    *,
+    branch: str | None = None,
+    base_branch: str | None = None,
+) -> None:
+    """取同倉庫已完成 ci 的案例收據；依分支血緣過濾，成功可沿用，同分支失敗紀錄保留以阻擋盲目重跑。"""
     repository = os.environ.get('GITHUB_REPOSITORY')
     require(repository and os.environ.get('GH_TOKEN'), '缺少 GitHub 證據讀取環境。')
     response = subprocess.check_output(['gh', 'api', f'repos/{repository}/actions/workflows/ci.yml/runs?status=completed&per_page=20'])
     runs = json.loads(response)['workflow_runs']
-    for run in runs:
-        if (run.get('conclusion') not in ('success', 'failure') or run.get('event') not in ('push', 'pull_request')
-                or (run.get('head_repository') or {}).get('full_name') != repository):
-            continue
+    current_branch, target_base = _current_ci_branches(branch=branch, base_branch=base_branch)
+    candidates = _prioritize_ci_runs(runs, repository, current_branch, target_base)
+    for run in candidates:
         listing = json.loads(subprocess.check_output(['gh', 'api', f'repos/{repository}/actions/runs/{run["id"]}/artifacts']))
         if not any(a['name'] == artifact_name and not a['expired'] for a in listing['artifacts']):
             continue
@@ -265,8 +483,9 @@ def restore_ci_receipts(evidence, artifact_name):
             target = evidence / path.name
             if not target.exists():
                 target.write_bytes(path.read_bytes())
-        # 最近一個同平台收據已包含本次之前沿用的成功案例，避免下載多份。
-        break
+        # 取得符合血緣的成功收據後停止；若是同分支失敗收據，繼續尋找更早的同分支或基準成功收據以補齊未涵蓋項目。
+        if run.get('conclusion') == 'success':
+            break
 
 
 def main():

@@ -11,20 +11,20 @@
 """
 from __future__ import annotations
 
-import json
 import math
 import os
 import sys
 import time
-import urllib.request
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
+    from . import http_client
     from .deadline import BoundedExecutor, Deadline, collect_named
     from .exchange_source_dates import taipei_today
     from .sector_flow import is_twse_industry_index
 except ImportError:
+    import http_client
     from deadline import BoundedExecutor, Deadline, collect_named
     from exchange_source_dates import taipei_today
     from sector_flow import is_twse_industry_index
@@ -45,10 +45,9 @@ _NHNL_EXECUTOR = BoundedExecutor(NHNL_YAHOO_WORKERS, 36, prefix='nhnl')
 _EXTRAS_EXECUTOR = BoundedExecutor(4, 8, prefix='pulse-x')
 
 
-def _http_json(url: str, timeout: float = 8):
-    req = urllib.request.Request(url, headers=_UA)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode('utf-8', 'replace'))
+def _http_json(url: str, timeout: float = 8) -> Any:
+    """透過共用 http_client 抓取並解析 JSON（保留原有逾時與標頭）。"""
+    return http_client.fetch_json(url, timeout=timeout, retries=0, headers=_UA)
 
 
 def _fnum(v) -> Optional[float]:

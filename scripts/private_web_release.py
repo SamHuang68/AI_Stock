@@ -127,7 +127,68 @@ def _valid_case_receipt(case: object) -> bool:
     return digest == case['fingerprint']
 
 
-def _validate_receipt(root: Path, manifest: dict) -> None:
+def _git_commit_exists(repo_root: Path, commit: str) -> bool:
+    """Return True if ``commit`` resolves to a valid commit object in ``repo_root``."""
+    try:
+        result = subprocess.run(
+            ["git", "cat-file", "-e", f"{commit}^{{commit}}"],
+            cwd=repo_root,
+            capture_output=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        return False
+    return result.returncode == 0
+
+
+def _verify_cumulative_diff_coverage(
+    receipt: dict,
+    old_commit: str,
+    new_commit: str,
+    *,
+    repo_root: Path | None = None,
+) -> None:
+    """Verify that a staged validation receipt covers cumulative changes from ``old_commit`` to ``new_commit``.
+
+    When promoting across multiple PRs (``receipt['baseCommit'] != old_commit``)
+    and a Git repository containing both commits is available, ensure every file
+    changed between ``old_commit`` and ``new_commit`` is included in
+    ``receipt['changedFiles']``. Single-PR promotions where
+    ``receipt['baseCommit'] == old_commit`` and environments without Git repo
+    context remain backward-compatible.
+    """
+    if not (_hex_digest(old_commit, 40) and _hex_digest(new_commit, 40)):
+        return
+    if old_commit == new_commit or receipt.get("baseCommit") == old_commit:
+        return
+    git_root = (repo_root if repo_root is not None else ROOT).resolve()
+    if not (git_root / ".git").exists():
+        return
+    if not (_git_commit_exists(git_root, old_commit) and _git_commit_exists(git_root, new_commit)):
+        return
+    diff_result = _run(
+        ["git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", old_commit, new_commit],
+        cwd=git_root,
+        capture=True,
+    )
+    cumulative_files = {line for line in diff_result.stdout.splitlines() if line}
+    covered_files = set(receipt.get("changedFiles") or [])
+    uncovered = sorted(cumulative_files - covered_files)
+    if uncovered:
+        raise RuntimeError(
+            f"暫存版本驗證收據未涵蓋跨提交累積變更（{old_commit[:12]}..{new_commit[:12]}，"
+            f"收據基底 {str(receipt.get('baseCommit', ''))[:12]}），未涵蓋檔案："
+            + ", ".join(uncovered[:8])
+        )
+
+
+def _validate_receipt(
+    root: Path,
+    manifest: dict,
+    *,
+    old_commit: str | None = None,
+    repo_root: Path | None = None,
+) -> None:
     descriptor = manifest.get("validationReceipt")
     if manifest.get("manifestVersion", 2) < 3 and descriptor is None:
         return
@@ -151,6 +212,13 @@ def _validate_receipt(root: Path, manifest: dict) -> None:
             or any(case['decision'] == 'EXECUTED' and case['commit'] != receipt['commit'] for case in cases)
             or len({case['id'] for case in cases}) != len(cases)):
         raise RuntimeError("暫存版本驗證收據未通過或版本不符")
+    if old_commit is not None:
+        _verify_cumulative_diff_coverage(
+            receipt,
+            old_commit,
+            manifest.get("commit", ""),
+            repo_root=repo_root,
+        )
 
 
 def _tree_entries(root: Path, *, skip_runtime: bool = True):
@@ -708,15 +776,26 @@ def _copy_local_settings(current: Path, candidate: Path, old_manifest: dict,
         _copy_item(path, destination)
 
 
-def promote_release(install_root: Path, *, release_id: str, approved: bool) -> Path:
+def promote_release(
+    install_root: Path,
+    *,
+    release_id: str,
+    approved: bool,
+    repo_root: Path | None = None,
+) -> Path:
     if not approved:
         raise PermissionError("promotion requires --approve")
     install_root = safe_install_root(install_root)
     with _release_lock(install_root):
-        return _promote_release(install_root, release_id=release_id)
+        return _promote_release(install_root, release_id=release_id, repo_root=repo_root)
 
 
-def _promote_release(install_root: Path, *, release_id: str) -> Path:
+def _promote_release(
+    install_root: Path,
+    *,
+    release_id: str,
+    repo_root: Path | None = None,
+) -> Path:
     _recover_transition(install_root)
     if not release_id or any(ch not in "0123456789abcdef" for ch in release_id.lower()):
         raise ValueError("release id must be the staged hexadecimal commit prefix")
@@ -735,6 +814,14 @@ def _promote_release(install_root: Path, *, release_id: str) -> Path:
     if _is_link(current) or any(_is_link(current / name) for name in PRESERVE_NAMES):
         raise RuntimeError('目前版本與資料目錄不可使用連結，尚未切換版本')
     old_manifest = _read_manifest(current / ".private_web_release.json")
+    old_commit = old_manifest.get("commit") if isinstance(old_manifest, dict) else None
+    if isinstance(old_commit, str) and old_commit:
+        _validate_receipt(
+            release,
+            release_manifest,
+            old_commit=old_commit,
+            repo_root=repo_root,
+        )
     new_managed = {
         item.name for item in release.iterdir() if item.name not in PRESERVE_NAMES
     }

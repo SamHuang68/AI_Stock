@@ -1,3 +1,31 @@
+## 2026-12-29 Wave 3 架構解耦、HTTP 管線收斂與驗證防線深化
+
+- 基底：`3b115ecd168ed88b898ef4677e5b9952c729db4e`（`origin/main`，PR #331 Wave 2 的合併提交）；分支 `feat/wave3-arch-validation`（隔離工作樹 `worktrees/stock-terminal/wave3-arch-validation`，主工作區 `data/` 未動）。
+- 授權與範圍：依全端架構盤點報告之 Wave 3 清單，由 Sam 指示「蜂群啟動 wave3」推進，採四路檔案零重疊實作與局部驗證；本機 commit 完成後不自動推送、不發布、不執行完整掃描測試。
+- 修正內容：
+  - **`decision_context.py` 清理與解耦**（`server/decision_guards.py`、`server/decision_context.py`）：
+    - 抽出 13 個純防護／動作包絡／部位區間常數與函式至獨立模組 `server/decision_guards.py`，並於 `decision_context.py` 以完全相同物件識別 re-export，維持 100% 向後相容（`decision_context.py` 淨減 321 行）。
+    - 移除無人讀取且每次發布都深複製整份上下文的 `_recent` 與遺留重複 DB 管線（`_db_ready`、`_db_lock`、`_connect`），將相容層 `_init_db`／`_save_history` 改為直接委派 `decision_store`。
+    - 將 `update_options_structure` 納入 `_publish_lock` 序列化保護並深複製 `_latest_inputs`／`options_structure`，避免與並行 `publish_context` 競態遺失 TXO 更新。
+  - **HTTP 管線收斂與跨模組邊界清理**（`server/macro_track.py`、`server/server.py`、`server/pulse_orchestration.py`、`server/quote_api.py`、`server/pulse_extras.py`、`tests/silent_except_baseline.json`）：
+    - `macro_track.py` 升級 `_FRED_LOCK` 為 `RLock`，新增公開執行緒安全介面 `trip_fred_circuit()`、`fetch_fred_series()`、`refresh_status()` 與 `_REFRESH_STATE_LOCK`；移除 `server/server.py` 平行 `_fetch_fred_csv()` 實作及跨模組 `_FRED_CIRCUIT_OPEN` 私有寫入（同時使 `server/server.py` 靜默寬鬆例外由 68 降至 65，同步調降 `tests/silent_except_baseline.json`）。
+    - `pulse_orchestration.py` 移除熱路徑裸 `threading.Thread`，改以注入的 `pulse_side_pool` + `collect_named` 執行（測試無池時安全同步回退）。
+    - `pulse_extras.py` 與 `quote_api.py` 裸 `urlopen` 全面收斂至 `http_client`；`quote_api.jobs_snapshot()` 改呼 `macro_track.refresh_status()` 取代讀取 `_REFRESH_LOCK`。
+  - **驗證與發布防線深化**（`tools/codex/變更驗證.py`、`scripts/private_web_release.py`）：
+    - `變更驗證.py` 新增輕量 AST `import`/`runpy` 消費者檢核 `check_syntax_only_consumers()`，阻擋對已有測試消費者的 `server/`/`scripts/` 改動僅以 `kind: "syntax"` 過關；強化 `restore_ci_receipts()` 依分支與譜系過濾排序，避免無關 PR 失敗收據污染快取。
+    - `private_web_release.py` 新增 `_verify_cumulative_diff_coverage()`，跨多 PR 晉升（`old_commit..new_commit`）時檢核收據是否涵蓋累積差異，並維持既有單 PR 與非 Git 清單向下相容。
+  - **前端 `AppKernel.api` 優化與顯式註冊表基礎**（`src/core/app_kernel_v5.js`、`src/core/chart_registry_v3.js`）：
+    - `AppKernel.api` 追蹤 `inflight` 等待人數：單呼叫者（`waiters === 1`）免除不必要的 `JSON.parse(JSON.stringify(...))` 深複製，並行去重（`waiters > 1`）維持隔離複製。
+    - 於 `chart_registry_v3.js` 建立顯式、具決定性優先序的 `ChartRendererRegistry` 與 `RpanelTabRegistry`（保留既有全部 `ChartRegistry` 匯出與桌機 5+5／手機兩欄版面不變）。
+- 驗證結果：
+  - `decision_context` 與解耦：`test_wave3_decision_context`、`test_decision_context`、`test_key_levels_guard`、`test_history_wal`、`test_決策資料品質`、`test_決策持久提交`、`test_txf_session_quality` → **100/100 通過**。
+  - HTTP 與跨模組邊界：`test_wave3_http_boundaries`、`test_quote_api`、`test_pulse_extras`、`test_server_handler_wiring`、`test_macro_review_fixes`、`test_macro_api_contract`、`test_pulse_extraction` → **71/71 通過**；`test_no_new_silent_exceptions` → **2/2 通過**（基線降至 197）。
+  - 驗證與發布防線：`test_wave3_validation_defense`（8/8）、`test_private_web_release`（22/22）、`test_變更驗證`（11/11）→ **41/41 通過**。
+  - 前端：`node --check` 全部改動 JS 檔、`node tests/wave3_frontend_arch_selftest.js`（21/21）與 `node tests/shell_v5_selftest.js` → **通過**。
+  - 文件與計畫檢核：`test_dist_scrub`（12/12）與 `python tools/codex/變更驗證.py --check` → **通過**。
+- 限制與未驗證：依規則 0008 第 13 條未執行完整測試套件；未實際啟動本機 `18432`／正式站 `18434`／WaveDeck `18433` 服務或進行瀏覽器實機截圖；未執行外部發布與同步。
+- 發布狀態：`deploy=false`（待 PR CI 通過後合併，未發布）。
+
 ## 2026-12-29 Wave 2 核心穩定性、效能止血與建置／WaveDeck 隔離升級
 
 - 基底：`87ce5abfdcf9008be0640e0f23262c383b135b60`（`origin/main`，PR #330 Wave 1 的合併提交）；分支 `feat/wave2-stability-perf`（隔離工作樹 `worktrees/stock-terminal/wave2-stability-perf`，主工作區 `data/` 未動）。
@@ -22,7 +50,7 @@
   - WaveDeck 與零資源警告：`python -W error::ResourceWarning -m unittest tests.test_wave2_wavedeck tests.test_bridge_http`（7/7）與 `python -W error::ResourceWarning -m unittest discover -s wavedeck/tests -p test_smoke.py`（25/25）全數零警告通過。
   - 文件與計畫檢核：`python -m unittest tests.test_dist_scrub`（12/12）與 `python tools/codex/變更驗證.py --check` 通過。
 - 限制與未驗證：依規則 0008 第 13 條未執行完整測試套件；未實際啟動本機 `18432`／正式站 `18434`／WaveDeck `18433` 服務或進行瀏覽器實機截圖；未執行外部發布與同步。
-- 發布狀態：`deploy=false`（待 PR CI 通過後合併，未發布）。
+- 發布狀態：`deploy=false`（PR #331 已合併於 `3b115ecd`，未發布）。
 
 ## 2026-12-29 Wave 1 安全邊界、XSS 防護與維運衛生升級
 

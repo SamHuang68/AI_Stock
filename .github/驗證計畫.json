@@ -2,150 +2,171 @@
   "project": "SamHuang68/AI_Stock",
   "schemaVersion": 1,
   "scope": "targeted",
-  "baseCommit": "87ce5abfdcf9008be0640e0f23262c383b135b60",
+  "baseCommit": "3b115ecd168ed88b898ef4677e5b9952c729db4e",
   "documentation": [
     "docs/revision.md"
   ],
   "cases": [
     {
-      "id": "Wave2後端拆池佇列與預警研究SQL效能",
+      "id": "Wave3決策上下文清理與模組解耦",
       "kind": "unittest",
       "timeoutSeconds": 240,
-      "reason": "驗證報價/掃描拆池隔離、macro backfill 合併入列、預警研究驗證 SQL 過濾與既有接線/例外棘輪回歸",
+      "reason": "驗證 decision_guards 抽出、re-export 一致性、遺留 DB 與 _recent 深複製移除，及 update_options_structure 鎖序列化",
       "targets": [
-        "tests.test_wave2_backend_perf",
-        "tests.test_server_handler_wiring",
-        "tests.test_no_new_silent_exceptions",
-        "tests.test_預警研究驗證"
+        "tests.test_wave3_decision_context",
+        "tests.test_decision_context",
+        "tests.test_key_levels_guard",
+        "tests.test_history_wal",
+        "tests.test_決策資料品質",
+        "tests.test_決策持久提交",
+        "tests.test_txf_session_quality"
       ],
       "changes": [
-        "server/server.py",
-        "server/預警研究驗證.py",
-        "tests/test_wave2_backend_perf.py"
+        "server/decision_context.py",
+        "server/decision_guards.py",
+        "tests/test_wave3_decision_context.py"
       ],
       "inputs": [
-        "server/server.py",
-        "server/預警研究驗證.py",
-        "tests/test_wave2_backend_perf.py",
-        "tests/test_server_handler_wiring.py",
-        "tests/test_no_new_silent_exceptions.py",
-        "tests/test_預警研究驗證.py"
+        "server/decision_context.py",
+        "server/decision_guards.py",
+        "server/decision_store.py",
+        "tests/test_wave3_decision_context.py",
+        "tests/test_decision_context.py",
+        "tests/test_key_levels_guard.py",
+        "tests/test_history_wal.py",
+        "tests/test_決策資料品質.py",
+        "tests/test_決策持久提交.py",
+        "tests/test_txf_session_quality.py"
       ]
     },
     {
-      "id": "Wave2台北時區日期統一",
+      "id": "Wave3_HTTP管線收斂與跨模組邊界清理",
       "kind": "unittest",
-      "timeoutSeconds": 180,
-      "reason": "驗證七個資料管線模組與 server.py 全面改用 taipei_today() 且跨 UTC 午夜行為一致",
+      "timeoutSeconds": 240,
+      "reason": "驗證 macro_track FRED 熔斷與刷新鎖、server.py 委派、pulse_orchestration 改用側池、pulse_extras/quote_api 收斂至 http_client 及靜默例外棘輪調降",
       "targets": [
-        "tests.test_wave2_taipei_today",
+        "tests.test_wave3_http_boundaries",
+        "tests.test_quote_api",
         "tests.test_pulse_extras",
-        "tests.test_margin_cycle_state",
-        "tests.test_tw_index_charts_rows",
-        "tests.test_etf_delta_tracker",
-        "tests.test_etf_paths",
-        "tests.test_benchmark_research"
+        "tests.test_server_handler_wiring",
+        "tests.test_macro_review_fixes",
+        "tests.test_macro_api_contract",
+        "tests.test_pulse_extraction",
+        "tests.test_no_new_silent_exceptions",
+        "tests.test_wave1_security",
+        "tests.test_wave2_taipei_today"
       ],
       "changes": [
+        "server/macro_track.py",
+        "server/server.py",
+        "server/pulse_orchestration.py",
+        "server/quote_api.py",
         "server/pulse_extras.py",
-        "server/margin_cycle.py",
-        "server/tw_index_charts.py",
-        "server/etf_delta_tracker.py",
-        "server/etf_paths.py",
-        "server/tdcc_holders.py",
-        "server/benchmark_research.py",
-        "tests/test_benchmark_research.py",
-        "tests/test_wave2_taipei_today.py"
+        "tests/silent_except_baseline.json",
+        "tests/test_wave1_security.py",
+        "tests/test_wave3_http_boundaries.py"
       ],
       "inputs": [
-        "server/exchange_source_dates.py",
+        "server/http_client.py",
+        "server/macro_track.py",
+        "server/server.py",
+        "server/pulse_orchestration.py",
+        "server/quote_api.py",
         "server/pulse_extras.py",
-        "server/margin_cycle.py",
-        "server/tw_index_charts.py",
-        "server/etf_delta_tracker.py",
-        "server/etf_paths.py",
-        "server/tdcc_holders.py",
-        "server/benchmark_research.py",
-        "tests/test_benchmark_research.py",
-        "tests/test_wave2_taipei_today.py",
+        "tests/silent_except_baseline.json",
+        "tests/test_wave3_http_boundaries.py",
+        "tests/test_quote_api.py",
         "tests/test_pulse_extras.py",
-        "tests/test_margin_cycle_state.py",
-        "tests/test_tw_index_charts_rows.py",
-        "tests/test_etf_delta_tracker.py",
-        "tests/test_etf_paths.py"
+        "tests/test_server_handler_wiring.py",
+        "tests/test_macro_review_fixes.py",
+        "tests/test_macro_api_contract.py",
+        "tests/test_pulse_extraction.py",
+        "tests/test_no_new_silent_exceptions.py",
+        "tests/test_wave1_security.py",
+        "tests/test_wave2_taipei_today.py"
       ]
     },
     {
-      "id": "Wave2建置腳本failfast與產物契約",
+      "id": "Wave3驗證與發布防線深化",
+      "kind": "unittest",
+      "timeoutSeconds": 240,
+      "reason": "驗證變更驗證 AST 消費者檢核、CI 收據譜系過濾與 private_web_release 跨 PR 累積差異核對",
+      "targets": [
+        "tests.test_wave3_validation_defense",
+        "tests.test_private_web_release",
+        "tests.test_變更驗證"
+      ],
+      "changes": [
+        "tools/codex/變更驗證.py",
+        "scripts/private_web_release.py",
+        "tests/test_wave3_validation_defense.py"
+      ],
+      "inputs": [
+        "tools/codex/變更驗證.py",
+        "scripts/private_web_release.py",
+        "tests/test_wave3_validation_defense.py",
+        "tests/test_private_web_release.py",
+        "tests/test_變更驗證.py"
+      ]
+    },
+    {
+      "id": "Wave3前端AppKernel優化與顯式註冊表",
+      "kind": "node",
+      "timeoutSeconds": 120,
+      "reason": "驗證 AppKernel.api 單呼叫者免深複製與並行去重隔離，及 ChartRendererRegistry/RpanelTabRegistry 決定性排序",
+      "targets": [
+        "tests/wave3_frontend_arch_selftest.js"
+      ],
+      "changes": [
+        "src/core/app_kernel_v5.js",
+        "src/core/chart_registry_v3.js",
+        "tests/wave3_frontend_arch_selftest.js"
+      ],
+      "inputs": [
+        "src/core/app_kernel_v5.js",
+        "src/core/chart_registry_v3.js",
+        "tests/wave3_frontend_arch_selftest.js"
+      ]
+    },
+    {
+      "id": "主殼整合契約",
+      "kind": "node",
+      "timeoutSeconds": 120,
+      "reason": "確認 app_kernel_v5/chart_registry_v3/decision_guards 改動未破壞既有主殼契約",
+      "targets": [
+        "tests/shell_v5_selftest.js"
+      ],
+      "changes": [
+        "src/core/app_kernel_v5.js",
+        "src/core/chart_registry_v3.js",
+        "tests/shell_v5_selftest.js"
+      ],
+      "inputs": [
+        "src/core/app_kernel_v5.js",
+        "src/core/chart_registry_v3.js",
+        "server/decision_context.py",
+        "server/decision_guards.py",
+        "tests/shell_v5_selftest.js"
+      ]
+    },
+    {
+      "id": "產物新鮮度契約",
       "kind": "unittest",
       "timeoutSeconds": 120,
-      "reason": "驗證 build_v2 fail-fast、build_order 同步與 stock_terminal_v2.html 最新且無幽靈死碼",
+      "reason": "前端 JS 異動後確認 stock_terminal_v2.html 已同步重建",
       "targets": [
-        "tests.test_wave2_build_contract",
         "tests.test_bundle_fresh"
       ],
       "changes": [
-        "build_v2.py",
-        "build_order.py",
-        "stock_terminal.html",
-        "stock_terminal_v2.html",
-        "tests/test_wave2_build_contract.py"
+        "stock_terminal_v2.html"
       ],
       "inputs": [
         "build_v2.py",
-        "build_order.py",
         "stock_terminal.html",
         "stock_terminal_v2.html",
-        "tests/test_wave2_build_contract.py",
+        "src/core/app_kernel_v5.js",
+        "src/core/chart_registry_v3.js",
         "tests/test_bundle_fresh.py"
-      ]
-    },
-    {
-      "id": "主殼與建置整合契約",
-      "kind": "node",
-      "timeoutSeconds": 120,
-      "reason": "確認 build_v2/stock_terminal.html/server.py 改動未破壞主殼契約",
-      "targets": [
-        "tests/shell_v5_selftest.js"
-      ],
-      "changes": [
-        "build_v2.py",
-        "stock_terminal.html",
-        "server/server.py"
-      ],
-      "inputs": [
-        "build_v2.py",
-        "stock_terminal.html",
-        "server/server.py",
-        "tests/shell_v5_selftest.js"
-      ]
-    },
-    {
-      "id": "Wave2_WaveDeck模式隔離與ResourceWarning消除",
-      "kind": "unittest",
-      "timeoutSeconds": 180,
-      "reason": "驗證 WaveDeck paper/live 快照隔離、初始口數歸零、匯入不搶鎖與測試零 ResourceWarning",
-      "targets": [
-        "tests.test_wave2_wavedeck",
-        "tests.test_bridge_http",
-        "wavedeck.tests.test_smoke"
-      ],
-      "changes": [
-        "wavedeck/server/engine.py",
-        "wavedeck/server/state.py",
-        "wavedeck/server/server.py",
-        "wavedeck/tests/test_smoke.py",
-        "tests/test_bridge_http.py",
-        "tests/test_wave2_wavedeck.py"
-      ],
-      "inputs": [
-        "wavedeck/server/engine.py",
-        "wavedeck/server/state.py",
-        "wavedeck/server/server.py",
-        "wavedeck/server/paper_account.py",
-        "wavedeck/tests/test_smoke.py",
-        "tests/test_bridge_http.py",
-        "tests/test_wave2_wavedeck.py"
       ]
     },
     {
@@ -161,10 +182,10 @@
       ],
       "inputs": [
         "docs/revision.md",
-        "tests/test_wave2_backend_perf.py",
-        "tests/test_wave2_build_contract.py",
-        "tests/test_wave2_taipei_today.py",
-        "tests/test_wave2_wavedeck.py",
+        "tests/test_wave3_decision_context.py",
+        "tests/test_wave3_http_boundaries.py",
+        "tests/test_wave3_validation_defense.py",
+        "tests/wave3_frontend_arch_selftest.js",
         "tests/test_dist_scrub.py"
       ]
     }
