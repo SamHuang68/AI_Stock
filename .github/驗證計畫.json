@@ -2,148 +2,123 @@
   "project": "SamHuang68/AI_Stock",
   "schemaVersion": 1,
   "scope": "targeted",
-  "baseCommit": "97cf0609153c847404adfd1b471ecf70c8c2c7eb",
+  "baseCommit": "7898732e347678a65e4edf119cfbd52a1e72d695",
   "documentation": [
-    "docs/revision.md",
-    "docs/證據限制測試回報.md"
+    "docs/revision.md"
   ],
   "cases": [
     {
-      "id": "總覽頁留存停擺橫幅",
-      "kind": "node",
-      "timeoutSeconds": 120,
-      "reason": "停擺或逾時未檢查時總覽頁顯示完整說明，恢復後收起；源健檢面板的紅字與燈號規則不變",
+      "id": "Wave1後端與閘道安全契約",
+      "kind": "unittest",
+      "timeoutSeconds": 240,
+      "reason": "驗證代號/rng/interval 白名單、keystats 編碼、閘道 reader 查詢參數與登出嚴格同源，及既有閘道/報價/例外棘輪回歸",
       "targets": [
-        "tests/datahealth_ledger_row_selftest.js"
+        "tests.test_wave1_security",
+        "tests.test_private_web_gateway",
+        "tests.test_server_http_security",
+        "tests.test_quote_api",
+        "tests.test_server_handler_wiring",
+        "tests.test_no_new_silent_exceptions"
       ],
       "changes": [
-        "src/alert/datahealth_v3.js",
-        "src/ui/pulse_v5.js",
-        "tests/datahealth_ledger_row_selftest.js"
-      ],
-      "inputs": [
-        "src/alert/datahealth_v3.js",
-        "src/ui/pulse_v5.js",
-        "tests/datahealth_ledger_row_selftest.js"
-      ]
-    },
-    {
-      "id": "總覽版面契約",
-      "kind": "node",
-      "timeoutSeconds": 120,
-      "reason": "總覽頁新增橫幅元素與樣式，5+5 與手機兩欄的版面樣式不變",
-      "targets": [
-        "tests/layout_visual_v5_selftest.js"
-      ],
-      "changes": [
-        "src/ui/pulse_v5.js"
-      ],
-      "inputs": [
-        "src/ui/book_v5.js",
-        "src/ui/breadth_v5.js",
-        "src/ui/decision_v5.js",
-        "src/ui/news_v5.js",
-        "src/ui/pulse_v5.js",
-        "src/ui/visual_system_v5.js",
-        "tests/layout_visual_v5_selftest.js"
-      ]
-    },
-    {
-      "id": "總覽更新狀態與日期契約",
-      "kind": "node",
-      "timeoutSeconds": 120,
-      "reason": "總覽頁建立與更新流程不受橫幅影響",
-      "targets": [
-        "tests/脈動日期與介面契約_selftest.js"
-      ],
-      "changes": [
-        "src/ui/pulse_v5.js"
-      ],
-      "inputs": [
-        "src/core/market_freshness_v5.js",
-        "src/ui/pulse_v5.js",
-        "tests/脈動日期與介面契約_selftest.js"
-      ]
-    },
-    {
-      "id": "主殼與總覽整合契約",
-      "kind": "node",
-      "timeoutSeconds": 120,
-      "reason": "主殼、總覽頁樣式與模組整合的既有契約不變",
-      "targets": [
-        "tests/shell_v5_selftest.js"
-      ],
-      "changes": [
-        "src/ui/pulse_v5.js"
-      ],
-      "inputs": [
-        "START_TIP.cmd",
-        "build_v2.py",
-        "scripts/go.bat",
-        "scripts/go.ps1",
-        "scripts/go.sh",
-        "server/decision_context.py",
-        "server/early_warning.py",
-        "server/exposure_lab.py",
-        "server/features_routes.py",
-        "server/overnight_intraday.py",
-        "server/pulse_intel.py",
-        "server/pulse_orchestration.py",
-        "server/sector_flow.py",
-        "server/sector_history.py",
+        "server/quote_api.py",
         "server/server.py",
-        "src/ai/ai_runtime_client.js",
-        "src/chart/hotkeys_v3.js",
-        "src/chart/overnight_v3.js",
+        "server/private_web_gateway.py",
+        "tests/test_wave1_security.py"
+      ],
+      "inputs": [
+        "server/quote_api.py",
+        "server/server.py",
+        "server/private_web_gateway.py",
+        "tests/test_wave1_security.py",
+        "tests/test_private_web_gateway.py",
+        "tests/test_server_http_security.py",
+        "tests/test_quote_api.py",
+        "tests/test_server_handler_wiring.py",
+        "tests/test_no_new_silent_exceptions.py"
+      ]
+    },
+    {
+      "id": "Wave1前端與WaveDeck_XSS防護",
+      "kind": "node",
+      "timeoutSeconds": 120,
+      "reason": "驗證 AppKernel.esc 與 alert_push/wizard/position/wavedeck deck.js 跳脫防注入",
+      "targets": [
+        "tests/wave1_xss_selftest.js"
+      ],
+      "changes": [
         "src/core/app_kernel_v5.js",
-        "src/core/colors_v3.js",
-        "src/core/decision_data_v5.js",
-        "src/core/feature_flags_v5.js",
-        "src/core/market_data_v5.js",
-        "src/core/market_freshness_v5.js",
-        "src/core/market_intel_v5.js",
-        "src/core/market_v3.js",
+        "src/alert/alert_push_v3.js",
+        "src/screener/wizard_v3.js",
         "src/core/position_v2.js",
-        "src/core/pro_v2.js",
-        "src/core/table_sort_v5.js",
-        "src/fundamental/fundamental_v3.js",
-        "src/ui/afterhours_v5.js",
-        "src/ui/ai_v5.js",
-        "src/ui/breadth_v5.js",
-        "src/ui/bridge_v5.js",
-        "src/ui/chart_visual_v5.js",
-        "src/ui/consensus_attention_v5.js",
-        "src/ui/decision_v5.js",
-        "src/ui/heat_v5.js",
-        "src/ui/hub_v5.js",
-        "src/ui/mobile_v2.css",
-        "src/ui/news_v5.js",
-        "src/ui/polish_v3.js",
-        "src/ui/pulse_v5.js",
-        "src/ui/scan_v5.js",
-        "src/ui/shell_v5.js",
-        "src/ui/visual_system_v5.js",
-        "src/ui/viz_v5.js",
-        "src/ui/wavedeck_bridge_v5.js",
-        "stock_terminal.html",
+        "wavedeck/web/js/deck.js",
+        "tests/wave1_xss_selftest.js"
+      ],
+      "inputs": [
+        "src/core/app_kernel_v5.js",
+        "src/alert/alert_push_v3.js",
+        "src/screener/wizard_v3.js",
+        "src/core/position_v2.js",
+        "wavedeck/web/js/deck.js",
+        "tests/wave1_xss_selftest.js"
+      ]
+    },
+    {
+      "id": "主殼與整合契約",
+      "kind": "node",
+      "timeoutSeconds": 120,
+      "reason": "確認 app_kernel_v5/position_v2/go.sh/server.py 改動未破壞既有主殼與啟動契約",
+      "targets": [
         "tests/shell_v5_selftest.js"
+      ],
+      "changes": [
+        "src/core/app_kernel_v5.js",
+        "src/core/position_v2.js",
+        "scripts/go.sh",
+        "server/server.py"
+      ],
+      "inputs": [
+        "src/core/app_kernel_v5.js",
+        "src/core/position_v2.js",
+        "scripts/go.sh",
+        "server/server.py",
+        "tests/shell_v5_selftest.js"
+      ]
+    },
+    {
+      "id": "Wave1維運安全與儲存庫衛生",
+      "kind": "unittest",
+      "timeoutSeconds": 120,
+      "reason": "驗證 go.sh 安全契約、.gitignore 規則與 start_wavedeck.ps1 日誌輪替",
+      "targets": [
+        "tests.test_wave1_ops_hygiene"
+      ],
+      "changes": [
+        "scripts/go.sh",
+        ".gitignore",
+        "wavedeck/start_wavedeck.ps1",
+        "tests/test_wave1_ops_hygiene.py"
+      ],
+      "inputs": [
+        "scripts/go.sh",
+        ".gitignore",
+        "wavedeck/start_wavedeck.ps1",
+        "tests/test_wave1_ops_hygiene.py"
       ]
     },
     {
       "id": "文件不含絕對使用者路徑",
       "kind": "unittest",
       "timeoutSeconds": 600,
-      "reason": "修訂紀錄與回報說明更新；由 test_dist_scrub 確認文件不含絕對使用者路徑",
+      "reason": "修訂紀錄更新；由 test_dist_scrub 確認文件不含絕對使用者路徑",
       "targets": [
         "tests.test_dist_scrub"
       ],
       "changes": [
-        "docs/revision.md",
-        "docs/證據限制測試回報.md"
+        "docs/revision.md"
       ],
       "inputs": [
         "docs/revision.md",
-        "docs/證據限制測試回報.md",
         "tests/test_dist_scrub.py"
       ]
     }
