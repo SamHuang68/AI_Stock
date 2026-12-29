@@ -119,6 +119,7 @@
       ],
       "inputs": [
         "docs/revision.md",
+        "tests/test_wave1_security.py",
         "tests/test_dist_scrub.py"
       ]
     }
