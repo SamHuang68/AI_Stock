@@ -63,6 +63,7 @@
         "server/quote_api.py",
         "server/pulse_extras.py",
         "tests/silent_except_baseline.json",
+        "tests/test_wave1_security.py",
         "tests/test_wave3_http_boundaries.py"
       ],
       "inputs": [
