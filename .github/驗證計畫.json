@@ -2,35 +2,16 @@
   "project": "SamHuang68/AI_Stock",
   "schemaVersion": 1,
   "scope": "targeted",
-  "baseCommit": "53f1c3e6b108e6cfe65c12cba58dae347a0f2333",
+  "baseCommit": "6be16521eebadff0afea443c15c5efbfd26e46c8",
   "documentation": [
-    "docs/revision.md",
-    "docs/預警研究驗證.md"
+    "docs/revision.md"
   ],
   "cases": [
-    {
-      "id": "Wave1維運安全與儲存庫衛生",
-      "kind": "unittest",
-      "timeoutSeconds": 120,
-      "reason": "忽略規則的測試改在暫存 Git 目錄核對，讓沒有 .git 的發布候選版本也能驗證",
-      "targets": [
-        "tests.test_wave1_ops_hygiene"
-      ],
-      "changes": [
-        "tests/test_wave1_ops_hygiene.py"
-      ],
-      "inputs": [
-        "scripts/go.sh",
-        ".gitignore",
-        "wavedeck/start_wavedeck.ps1",
-        "tests/test_wave1_ops_hygiene.py"
-      ]
-    },
     {
       "id": "文件不含絕對使用者路徑",
       "kind": "unittest",
       "timeoutSeconds": 600,
-      "reason": "補記發布前驗證失敗的根因與 #329 的合併；由 test_dist_scrub 確認修訂紀錄不含絕對使用者路徑",
+      "reason": "補記 #333 的合併與 #328～#333 的正式發布；由 test_dist_scrub 確認修訂紀錄不含絕對使用者路徑",
       "targets": [
         "tests.test_dist_scrub"
       ],
