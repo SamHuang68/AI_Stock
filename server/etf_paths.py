@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Iterable, Mapping
 
 import 台股交易參考 as trading_calendar
+from exchange_source_dates import taipei_today
 
 
 ENV_HISTORY_DIR = "ST_ETF_HISTORY_DIR"
@@ -113,7 +114,7 @@ def list_snapshot_files(directory: str | os.PathLike[str] | None = None) -> list
 
 def business_day_age(latest: _dt.date, today: _dt.date | None = None) -> int:
     """以共用臺股日曆計算經過日數；未知年度保守計平日，不冒稱已核對。"""
-    current = today or _dt.date.today()
+    current = today or taipei_today()
     if latest >= current:
         return 0
     age = 0
@@ -162,7 +163,7 @@ def snapshot_acceptance(
     collection date.  A snapshot with enough rows but unknown or stale source
     dates is not safe to skip, publish, or report as healthy.
     """
-    current = today or _dt.date.today()
+    current = today or taipei_today()
     expected = sorted({str(code).strip().upper() for code in (expected_codes or []) if str(code).strip()})
     etf_count = int(check.get("etfCount") or 0)
     minimum_count = max(
@@ -228,7 +229,7 @@ def history_status(
     root = Path(directory) if directory is not None else resolve_history_dir()
     files = list_snapshot_files(root)
     latest_date = snapshot_date(files[-1]) if files else None
-    current = today or _dt.date.today()
+    current = today or taipei_today()
     age = business_day_age(latest_date, current) if latest_date else None
     latest_check = inspect_snapshot(files[-1]) if files else None
     previous_check = inspect_snapshot(files[-2]) if len(files) >= 2 else None

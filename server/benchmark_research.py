@@ -23,6 +23,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from atomic_store import atomic_write_text, atomic_write_json
+from exchange_source_dates import taipei_today
 
 
 if getattr(sys, 'frozen', False):
@@ -168,7 +169,7 @@ def _read_coverage(path):
 
 def refresh(years: int = 6, *, today: date | None = None, path: str = TAI50_CSV) -> dict[str, Any]:
     """Refresh current month or bootstrap a bounded multi-year official cache."""
-    today = today or date.today()
+    today = today or taipei_today()
     with _lock:
         by_date = {row['date']: row for row in _read_rows(path)}
         coverage = _read_coverage(path)
@@ -295,7 +296,7 @@ def snapshot(*, allow_network: bool = False, path: str = TAI50_CSV) -> dict[str,
     age_days = None
     if newest:
         try:
-            age_days = max(0, (date.today() - date.fromisoformat(newest)).days)
+            age_days = max(0, (taipei_today() - date.fromisoformat(newest)).days)
         except ValueError:
             age_days = None
     from 台股交易參考 import verified_sessions

@@ -25,8 +25,25 @@ sys.path = [str(ROOT)] + [p for p in sys.path if p not in ("", ".", _SCRIPT_DIR)
 from server import data_paths  # noqa: E402
 from server.程序單例 import acquire as acquire_instance  # noqa: E402
 
-# 必須早於 audit／engine／state 的匯入；RUNTIME 在模組載入時就會讀寫資料。
-_INSTANCE_LOCK = acquire_instance(data_paths.data_root(code_root=ROOT))
+# 延後至服務啟動（main）才取得單例鎖，讓常數／Handler 匯入不鎖定資料目錄且不洩漏檔案控制代碼。
+_INSTANCE_LOCK: Any = None
+
+
+def _acquire_instance_lock() -> Any:
+    """Acquire the process singleton lock once when starting the HTTP server."""
+    global _INSTANCE_LOCK
+    if _INSTANCE_LOCK is None:
+        _INSTANCE_LOCK = acquire_instance(data_paths.data_root(code_root=ROOT))
+    return _INSTANCE_LOCK
+
+
+def _release_instance_lock() -> None:
+    """Close the process singleton lock handle if currently held."""
+    global _INSTANCE_LOCK
+    handle = _INSTANCE_LOCK
+    _INSTANCE_LOCK = None
+    if handle is not None and not getattr(handle, "closed", True):
+        handle.close()
 
 from server import audit  # noqa: E402
 from server.engine import (  # noqa: E402
@@ -499,52 +516,59 @@ def _write_port_file(port: int) -> None:
 
 
 def main() -> None:
-    _boot_sync_config()
-    httpd, port = _bind_server()
-    _write_port_file(port)
+    """Acquire the instance lock, boot WaveDeck HTTP server, and clean up on exit."""
+    _acquire_instance_lock()
+    httpd: ThreadingHTTPServer | None = None
     try:
-        RUNTIME.patch(transport={"domain": f"{HOST}:{port}", "webhook": "ready"})
-    except Exception:
-        pass
-    try:
-        from server.st_link import start as start_st_link
-
-        start_st_link()
-    except Exception as exc:
-        sys.stderr.write(f"[wavedeck] st_link heartbeat skip: {exc}\n")
-    try:
-        from server.review_loop import start as start_review_loop
-
-        start_review_loop()
-    except Exception as exc:
-        sys.stderr.write(f"[wavedeck] review_loop skip: {exc}\n")
-    if port != PORT:
-        print(f"[wavedeck] 預設埠 {PORT} 不可用，已改用 {port}")
-    print("=" * 52)
-    print(f" WaveDeck · 浪潮執行台  http://{HOST}:{port}/")
-    print(f" Health                 http://{HOST}:{port}/health")
-    print(f" Stock Terminal bridge  POST /bridge/st")
-    print(f" ST heartbeat           every {os.environ.get('WD_ST_HEARTBEAT_SEC', '5')}s → pull@{os.environ.get('WD_ST_OVERLAY_PULL_SEC', '45')}s / fail-safe@{os.environ.get('WD_ST_OVERLAY_STALE_SEC', '90')}s")
-    print(f" Daily DD lock          {float(os.environ.get('WD_MAX_DAILY_DD', '0.05'))*100:.0f}% (pause new)")
-    print(f" Review loop            in-pos {os.environ.get('WD_REVIEW_INPOS_SEC', '90')}s / idle {os.environ.get('WD_REVIEW_IDLE_SEC', '180')}s")
-    print("=" * 52)
-    try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
-        print("\n[wavedeck] bye")
+        _boot_sync_config()
+        httpd, port = _bind_server()
+        _write_port_file(port)
         try:
-            from server.review_loop import stop as stop_review_loop
-
-            stop_review_loop()
-        except Exception:
-            pass
+            RUNTIME.patch(transport={"domain": f"{HOST}:{port}", "webhook": "ready"})
+        except Exception as exc:
+            sys.stderr.write(f"[wavedeck] transport patch skip: {exc}\n")
         try:
-            from server.st_link import stop as stop_st_link
+            from server.st_link import start as start_st_link
 
-            stop_st_link()
-        except Exception:
-            pass
-        httpd.server_close()
+            start_st_link()
+        except Exception as exc:
+            sys.stderr.write(f"[wavedeck] st_link heartbeat skip: {exc}\n")
+        try:
+            from server.review_loop import start as start_review_loop
+
+            start_review_loop()
+        except Exception as exc:
+            sys.stderr.write(f"[wavedeck] review_loop skip: {exc}\n")
+        if port != PORT:
+            print(f"[wavedeck] 預設埠 {PORT} 不可用，已改用 {port}")
+        print("=" * 52)
+        print(f" WaveDeck · 浪潮執行台  http://{HOST}:{port}/")
+        print(f" Health                 http://{HOST}:{port}/health")
+        print(f" Stock Terminal bridge  POST /bridge/st")
+        print(f" ST heartbeat           every {os.environ.get('WD_ST_HEARTBEAT_SEC', '5')}s → pull@{os.environ.get('WD_ST_OVERLAY_PULL_SEC', '45')}s / fail-safe@{os.environ.get('WD_ST_OVERLAY_STALE_SEC', '90')}s")
+        print(f" Daily DD lock          {float(os.environ.get('WD_MAX_DAILY_DD', '0.05'))*100:.0f}% (pause new)")
+        print(f" Review loop            in-pos {os.environ.get('WD_REVIEW_INPOS_SEC', '90')}s / idle {os.environ.get('WD_REVIEW_IDLE_SEC', '180')}s")
+        print("=" * 52)
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            print("\n[wavedeck] bye")
+        finally:
+            try:
+                from server.review_loop import stop as stop_review_loop
+
+                stop_review_loop()
+            except Exception as exc:
+                sys.stderr.write(f"[wavedeck] review_loop stop skip: {exc}\n")
+            try:
+                from server.st_link import stop as stop_st_link
+
+                stop_st_link()
+            except Exception as exc:
+                sys.stderr.write(f"[wavedeck] st_link stop skip: {exc}\n")
+            httpd.server_close()
+    finally:
+        _release_instance_lock()
 
 
 if __name__ == "__main__":

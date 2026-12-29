@@ -34,8 +34,10 @@ from typing import Any, Dict, List, Optional, Tuple
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if __package__:
     from . import data_paths
+    from .exchange_source_dates import taipei_today
 else:
     import data_paths
+    from exchange_source_dates import taipei_today
 DATA = str(data_paths.data_root(code_root=ROOT))
 DB_PATH = os.path.join(DATA, 'tdcc_holders.db')
 
@@ -352,7 +354,7 @@ def backfill_archive(weeks: int = 104, step: int = 1) -> int:
         conn.close()
 
     # 對齊到最近週五
-    today = date.today()
+    today = taipei_today()
     fri = today - timedelta(days=(today.weekday() - 4) % 7)
     total_ins = 0
     try:
@@ -618,7 +620,7 @@ def get_chart(code: str, ensure: bool = True) -> Dict[str, Any]:
             if series:
                 try:
                     last_d = datetime.strptime(series[-1]['date'], '%Y-%m-%d').date()
-                    need = (date.today() - last_d).days > 10
+                    need = (taipei_today() - last_d).days > 10
                 except Exception:
                     need = True
             if need:
@@ -666,7 +668,7 @@ def fundamental_payload(sym: str) -> Dict[str, Any]:
     code = parse_holders_sym(sym) or _norm_code(sym)
     chart = get_chart(code, ensure=True)
     risk = chart.get('risk') or {}
-    today = date.today().strftime('%Y%m%d')
+    today = taipei_today().strftime('%Y%m%d')
     return {
         'symbol': holders_chart_id(code),
         'code': code,

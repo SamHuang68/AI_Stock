@@ -35,6 +35,8 @@ def _default_state() -> dict[str, Any]:
         "data_contract_version": 1,
         "strategy_execution": {"mode": "discretionary", "strategy_id": None, "version": None, "max_signal_age_sec": 300},
         "execution": {},
+        # 紙上與實盤各自保留暫態快照（positions / execution / fsm / overnight_enforcement），切換模式時互不污染。
+        "mode_snapshots": {},
         # 紙上委託與成交收據、已受理意圖（paper_orders）；只有紙上券商會寫，重啟後保留冪等識別。
         "paper_book": {"order": None, "receipts": {}, "intents": {}},
         "overnight_enforcement": {},
@@ -47,10 +49,10 @@ def _default_state() -> dict[str, Any]:
             "note": "收盤前禁新單；指定時間強制平倉",
         },
         "positions": {
-            "ai_suggested": 1,
-            "txt_target": 1,
-            "strategy": 1,
-            "account": 1,
+            "ai_suggested": 0,
+            "txt_target": 0,
+            "strategy": 0,
+            "account": 0,
         },
         "account": {
             # Wave AI 參考艦橋樣本權益 — 僅供攻能驗證，非使用者實盤持倉
@@ -182,6 +184,15 @@ class Runtime:
                     self._state[k].update(v)
                 else:
                     self._state[k] = v
+            self._state["updated_at"] = now_iso()
+        self.save()
+        return self.snapshot()
+
+    def replace_fields(self, **kwargs: Any) -> dict[str, Any]:
+        """Replace specified top-level state fields wholesale without dict merging."""
+        with self._lock:
+            for k, v in kwargs.items():
+                self._state[k] = deepcopy(v)
             self._state["updated_at"] = now_iso()
         self.save()
         return self.snapshot()

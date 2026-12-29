@@ -2,7 +2,7 @@
   "project": "SamHuang68/AI_Stock",
   "schemaVersion": 1,
   "scope": "targeted",
-  "baseCommit": "87ce5abfdcf9008be0640e0f23262c383b135b60",
+  "baseCommit": "3b115ecd168ed88b898ef4677e5b9952c729db4e",
   "documentation": [
     "docs/revision.md",
     "docs/預警研究驗證.md"
@@ -12,7 +12,7 @@
       "id": "大盤歷史每日同步與預警研究凍結",
       "kind": "unittest",
       "timeoutSeconds": 600,
-      "reason": "pulse_history 新增收盤後每日同步並在指數列附來源與收盤時間；預警研究等有起點價格才凍結並換協定版本；server 啟動時接上每日同步；server.py 與 #330 都有修改，一併驗 #330 的安全契約與路由接線。另驗歷史來源日期、WAL、預警發布與決策提交的既有契約，以及寫入守衛、靜默例外、套件模式匯入與未定義名稱掃描（掃描會讀全部 Python 檔，inputs 只列本案例實際匯入與讀取的檔案）",
+      "reason": "pulse_history 新增收盤後每日同步並在指數列附來源與收盤時間；預警研究等有起點價格才凍結並換協定版本；server 啟動時接上每日同步；server.py 與預警研究驗證 在 #330、#331 也有修改，一併驗安全契約、路由接線與研究查詢效能。另驗歷史來源日期、WAL、預警發布與決策提交的既有契約，以及寫入守衛、靜默例外、套件模式匯入與未定義名稱掃描（掃描會讀全部 Python 檔，inputs 只列本案例實際匯入與讀取的檔案）",
       "targets": [
         "tests.test_pulse_history",
         "tests.test_預警研究驗證",
@@ -30,7 +30,8 @@
         "tests.test_package_mode_imports",
         "tests.test_no_undefined_names",
         "tests.test_server_handler_wiring",
-        "tests.test_wave1_security"
+        "tests.test_wave1_security",
+        "tests.test_wave2_backend_perf"
       ],
       "changes": [
         "server/pulse_history.py",
@@ -214,6 +215,7 @@
         "tests/test_server_startup_order.py",
         "tests/test_sqlite_write_guard.py",
         "tests/test_wave1_security.py",
+        "tests/test_wave2_backend_perf.py",
         "tests/test_情境投組HTTP.py",
         "tests/test_決策持久提交.py",
         "tests/test_決策資料品質.py",

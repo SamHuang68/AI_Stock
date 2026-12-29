@@ -60,8 +60,10 @@ class WaveDeckSmoke(unittest.TestCase):
         self.assertIn("v1.5", text)
 
     def test_private_web_ports_are_never_wavedeck_candidates(self):
+        from server import server as wd_server_mod
         from server.server import PRIVATE_WEB_PORTS, _candidate_ports, _configured_port
 
+        self.assertIsNone(wd_server_mod._INSTANCE_LOCK)
         self.assertEqual(PRIVATE_WEB_PORTS, {18434, 18435})
         self.assertTrue(PRIVATE_WEB_PORTS.isdisjoint(_candidate_ports()))
         self.assertEqual(_configured_port("19000"), 19000)
