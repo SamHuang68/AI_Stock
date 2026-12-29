@@ -189,9 +189,10 @@ class TestWave1OpsHygiene(unittest.TestCase):
             remaining_launcher_logs = {
                 p.name for p in logs_dir.iterdir() if p.is_file() and p.name.startswith("launcher-")
             }
-            # Newest 20 must remain, plus the locked oldest file that could not be deleted.
+            # Newest 20 must remain; on Windows, the locked oldest file cannot be deleted.
             self.assertTrue(expected_kept.issubset(remaining_launcher_logs))
-            self.assertIn(locked_log.name, remaining_launcher_logs)
+            if os.name == "nt":
+                self.assertIn(locked_log.name, remaining_launcher_logs)
             for deleted_name in expected_deleted - {locked_log.name}:
                 self.assertNotIn(deleted_name, remaining_launcher_logs)
 
