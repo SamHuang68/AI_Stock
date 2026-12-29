@@ -92,7 +92,7 @@ class SymbolAndQueryValidationTests(unittest.TestCase):
             '2330/foo',
             '2330?range=1d',
             '2330#frag',
-            '2330@evil.example',
+            '2330@example.com',
             'http://evil.example',
             '.2330.TW',
             '-2330.TW',
@@ -119,10 +119,10 @@ class SymbolAndQueryValidationTests(unittest.TestCase):
 
     def test_quote_api_fetch_one_rejects_invalid_inputs_without_network(self) -> None:
         with mock.patch.object(qa.urllib.request, 'urlopen') as mocked_open:
-            sym, data, from_cache = qa.fetch_one('2330@evil.com', rng='1d', interval='1d')
+            sym, data, from_cache = qa.fetch_one('2330@example.com', rng='1d', interval='1d')
             self.assertIsNone(data)
             self.assertFalse(from_cache)
-            self.assertEqual(sym, '2330@evil.com')
+            self.assertEqual(sym, '2330@example.com')
 
             _, data2, _ = qa.fetch_one('2330.TW', rng='1d&evil=1', interval='1d')
             self.assertIsNone(data2)
