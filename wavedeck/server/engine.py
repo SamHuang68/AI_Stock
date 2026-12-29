@@ -2,7 +2,8 @@
 """Orchestrate signal → decision → risk gate → broker → state transition."""
 from __future__ import annotations
 
-from typing import Any
+from copy import deepcopy
+from typing import Any, Callable
 from datetime import datetime
 import math
 import threading
@@ -261,34 +262,192 @@ def set_decision_provider(name: str) -> dict[str, Any]:
     return {"ok": True, "provider": cfg["provider"], "state": snap}
 
 
-@_serialized
-def set_exec_mode(mode: str) -> dict[str, Any]:
-    return _publish_execution_config(set_mode(mode))
+def _default_positions() -> dict[str, int]:
+    """Return a fresh zero-lot positions dictionary."""
+    return deepcopy(_default_state()["positions"])
 
 
-def _publish_execution_config(cfg: dict) -> dict[str, Any]:
-    """在送單鎖內同步設定、執行狀態及兩個切換入口的推播。"""
-    snap = RUNTIME.patch(
-        mode=cfg["mode"],
-        account={"broker_api": cfg["broker"]["kind"]},
-        lights={
-            "broker_api": "ok",
-            "order_signal_file": "ok" if cfg["broker"]["kind"] == "txt_master" else "idle",
-        },
-    )
-    audit.write("mode", {"mode": cfg["mode"], "broker": cfg["broker"]["kind"]})
+def _capture_mode_snapshot(state: dict[str, Any]) -> dict[str, Any]:
+    """Capture mode-scoped transient state before switching execution mode."""
+    return {
+        "positions": deepcopy(state.get("positions") or _default_positions()),
+        "execution": deepcopy(state.get("execution") or {}),
+        "fsm": str(state.get("fsm") or "Idle"),
+        "overnight_enforcement": deepcopy(state.get("overnight_enforcement") or {}),
+    }
+
+
+def _reconcile_paper_positions(
+    positions: dict[str, Any],
+    paper_ledger: dict[str, Any] | None,
+    paper_book: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Align restored paper positions with paper_ledger and paper_book.
+
+    Ensures positions['account'] matches paper_ledger['position'] so
+    paper_account.refresh() never reports ledger_mismatch after mode switches.
+    """
+    reconciled = deepcopy(positions) if isinstance(positions, dict) else _default_positions()
+    ledger = paper_ledger if isinstance(paper_ledger, dict) else {}
+    ledger_pos = int(ledger.get("position") or 0)
+    if int(reconciled.get("account") or 0) != ledger_pos:
+        reconciled["account"] = ledger_pos
+        reconciled["strategy"] = ledger_pos
+        reconciled["ai_suggested"] = ledger_pos
+        reconciled["txt_target"] = ledger_pos
+    book_order = (paper_book or {}).get("order") if isinstance(paper_book, dict) else None
+    if isinstance(book_order, dict) and book_order.get("status") in {"submitted", "partial"}:
+        target = book_order.get("target_position")
+        if isinstance(target, int):
+            reconciled["txt_target"] = target
+    return reconciled
+
+
+def _normalize_mode(mode: str) -> str:
+    """Validate and normalize an execution mode string ('paper' or 'live')."""
+    want = (mode or "paper").strip().lower()
+    if want not in ("paper", "live"):
+        raise ValueError("mode must be paper|live")
+    return want
+
+
+def _normalize_broker_kind(kind: str) -> str:
+    """Validate and normalize a broker kind string ('paper' or 'txt_master')."""
+    want = (kind or "paper").strip().lower()
+    if want in ("txt", "master"):
+        want = "txt_master"
+    if want not in ("paper", "txt_master"):
+        raise ValueError("broker must be paper|txt_master")
+    return want
+
+
+def _switch_execution_mode(
+    target_mode: str,
+    apply_config_fn: Callable[[], dict[str, Any]],
+) -> dict[str, Any]:
+    """Switch execution mode with per-mode snapshot isolation under _ORDER_LOCK.
+
+    Refuses the switch cleanly without mutating state or config when an
+    execution is pending confirmation.
+    """
+    st = RUNTIME.snapshot()
+    current_mode = str(st.get("mode") or "paper").strip().lower()
+    if current_mode not in ("paper", "live"):
+        current_mode = "paper"
+
+    if target_mode != current_mode:
+        execution = st.get("execution") or {}
+        if execution_pending(execution):
+            reason = "委託尚未核對，禁止切換執行模式"
+            audit.write(
+                "mode_switch_blocked",
+                {"from": current_mode, "to": target_mode, "execution": execution},
+            )
+            return {
+                "ok": False,
+                "blocked": True,
+                "error": reason,
+                "reason": reason,
+                "mode": current_mode,
+                "broker": (load_config().get("broker") or {}).get("kind"),
+                "state": st,
+            }
+
+    cfg = apply_config_fn()
+    broker_kind = (cfg.get("broker") or {}).get("kind") or ("txt_master" if target_mode == "live" else "paper")
+
+    if target_mode != current_mode:
+        snapshots = deepcopy(st.get("mode_snapshots") or {})
+        snapshots[current_mode] = _capture_mode_snapshot(st)
+        restored = snapshots.get(target_mode)
+        if isinstance(restored, dict):
+            positions = deepcopy(restored.get("positions") or _default_positions())
+            execution = deepcopy(restored.get("execution") or {})
+            fsm = str(restored.get("fsm") or "Idle")
+            overnight = deepcopy(restored.get("overnight_enforcement") or {})
+        else:
+            positions = _default_positions()
+            execution = {}
+            fsm = "Idle"
+            overnight = {}
+
+        if st.get("kill_switch"):
+            fsm = "Halted"
+        elif fsm == "Halted":
+            fsm = "Idle"
+
+        if target_mode == "paper":
+            positions = _reconcile_paper_positions(
+                positions,
+                st.get("paper_ledger"),
+                st.get("paper_book"),
+            )
+            RUNTIME.replace_fields(
+                mode="paper",
+                positions=positions,
+                execution=execution,
+                fsm=fsm,
+                overnight_enforcement=overnight,
+                mode_snapshots=snapshots,
+            )
+            refresh_account()
+            snap = RUNTIME.patch(
+                lights={"broker_api": "ok", "order_signal_file": "idle"},
+            )
+        else:
+            live_account = {
+                **deepcopy(_default_state()["account"]),
+                "broker_api": broker_kind,
+            }
+            RUNTIME.replace_fields(
+                mode="live",
+                positions=positions,
+                execution=execution,
+                fsm=fsm,
+                overnight_enforcement=overnight,
+                account=live_account,
+                mode_snapshots=snapshots,
+            )
+            RUNTIME.patch(
+                lights={
+                    "broker_api": "ok",
+                    "order_signal_file": "ok" if broker_kind == "txt_master" else "idle",
+                },
+            )
+            snap = sync_broker_positions()["state"]
+    else:
+        snap = RUNTIME.patch(
+            mode=cfg["mode"],
+            account={"broker_api": broker_kind},
+            lights={
+                "broker_api": "ok",
+                "order_signal_file": "ok" if broker_kind == "txt_master" else "idle",
+            },
+        )
+
+    audit.write("mode", {"mode": cfg["mode"], "broker": broker_kind})
     try:
         push_async(snap, reason="mode", force=True)
-    except Exception:
-        pass
-    return {"ok": True, "mode": cfg["mode"], "broker": cfg["broker"]["kind"], "state": snap}
+    except Exception as exc:
+        audit.write("mode_push_error", {"mode": cfg["mode"], "error": str(exc)})
+    return {"ok": True, "mode": cfg["mode"], "broker": broker_kind, "state": snap}
+
+
+@_serialized
+def set_exec_mode(mode: str) -> dict[str, Any]:
+    """Switch execution mode ('paper' or 'live') with snapshot isolation."""
+    target_mode = _normalize_mode(mode)
+    return _switch_execution_mode(target_mode, lambda: set_mode(target_mode))
 
 
 @_serialized
 def set_broker(kind: str) -> dict[str, Any]:
-    cfg = set_broker_kind(kind)
-    result = _publish_execution_config(cfg)
-    audit.write("broker", {"kind": cfg["broker"]["kind"]})
+    """Switch broker adapter ('paper' or 'txt_master') with snapshot isolation."""
+    want = _normalize_broker_kind(kind)
+    target_mode = "live" if want == "txt_master" else "paper"
+    result = _switch_execution_mode(target_mode, lambda: set_broker_kind(want))
+    if result.get("ok"):
+        audit.write("broker", {"kind": result["broker"]})
     return result
 
 

@@ -1,3 +1,29 @@
+## 2026-12-29 Wave 2 核心穩定性、效能止血與建置／WaveDeck 隔離升級
+
+- 基底：`87ce5abfdcf9008be0640e0f23262c383b135b60`（`origin/main`，PR #330 Wave 1 的合併提交）；分支 `feat/wave2-stability-perf`（隔離工作樹 `worktrees/stock-terminal/wave2-stability-perf`，主工作區 `data/` 未動）。
+- 授權與範圍：依全端架構盤點報告之 Wave 2 清單，由 Sam 指示「蜂群啟動 wave2」推進，採四路檔案零重疊實作與局部驗證；本機 commit 完成後不自動推送、不發布、不執行完整掃描測試。
+- 修正內容：
+  - **後端併發隔離與 SQL 效能**（`server/server.py`、`server/預警研究驗證.py`）：
+    - 將原本共用的無界執行緒池 `_pool` 拆為兩組有界 `deadline.BoundedExecutor`：`_quote_pool`（低延遲報價 `/yf/batch`、`/quote-batch`，保留 `_pool = _quote_pool` 相容別名）與 `_scan_pool`（全市場掃描 `_focus_scan_pool`、`_handle_screen3`，依 `maxInFlight` 分塊避免漏股或餓死報價），並於 `/health` `deadline_pools` 揭露狀態。
+    - `_handle_macro_backfill` 移除裸 `threading.Thread` 啟動，改走 `job_queue.submit('macro-backfill-mix', ..., coalesce=True, timeout=600)` 單飛合併佇列（佇列滿時回傳 HTTP 429）。
+    - `server/預警研究驗證.py` 新增 `_pending_observations(conn)`，於 SQL 層直接篩選同版本且尚未補齊所有 horizon 的觀測列，避免每次 `write()` 重撈並解析全表歷史 `record_json`（不動 schema 與既有資料相容性）。
+  - **台北時區日期統一**（`server/server.py`、`server/pulse_extras.py`、`server/margin_cycle.py`、`server/tw_index_charts.py`、`server/etf_delta_tracker.py`、`server/etf_paths.py`、`server/tdcc_holders.py`、`server/benchmark_research.py`、`tests/test_benchmark_research.py`）：
+    - 全面以 `exchange_source_dates.taipei_today()` 取代 OS 本地 `date.today()`，消除跨 UTC 午夜與不同主機時區之日期偏移；同步更新 `tests/test_benchmark_research.py` 改為 patch `br.taipei_today`。
+  - **建置腳本清理與 fail-fast**（`build_v2.py`、`build_order.py`、`stock_terminal.html`、`stock_terminal_v2.html`）：
+    - 清除 `build_v2.py` 靜默未命中的舊版替換規則與幽靈死碼 `renderPlan(); attachPlan()`，於 `stock_terminal.html` 新增顯式插槽 `<!-- ST_BUILD_SCRIPTS -->`，所有替換改以 `_replace_once`／`_replace_regex_once` fail-fast 檢查。
+    - 同步 `build_order.py` `_CURRENT` 至全部 95 支 `V2_SCRIPTS`，對重複檔名、缺失依賴與依賴環改為立即拋出 `RuntimeError`，並以 `python build_v2.py` 重新建置 `stock_terminal_v2.html`（96 支 `<script>` 與 1 支 `<link>` 完整保留）。
+  - **WaveDeck 模式切換隔離與 `ResourceWarning` 消除**（`wavedeck/server/state.py`、`wavedeck/server/engine.py`、`wavedeck/server/server.py`、`wavedeck/tests/test_smoke.py`、`tests/test_bridge_http.py`）：
+    - `_default_state()` 初始持倉口數由 `1` 改為 `0` 並新增 `mode_snapshots`（向下相容既有 `runtime_state.json`）；`set_exec_mode`／`set_broker` 於 `execution_pending` 期間安全拒絕切換，切出前保存快照、切回 `paper` 與 `paper_ledger`/`paper_book` 對帳避免 `ledger_mismatch` 使 `daily_dd_known` 失效、切入 `live` 觸發 `sync_broker_positions()`。
+    - 將 `wavedeck/server/server.py` `_INSTANCE_LOCK` 移至 `main()` 啟動期並以 `try/finally` 釋放，消除匯入期搶鎖與 FD 洩漏；`tests/test_bridge_http.py` 補齊 `tearDownModule()` 關閉測試伺服器。
+- 驗證結果：
+  - 後端併發與預警研究驗證：`python -m unittest tests.test_wave2_backend_perf tests.test_server_handler_wiring tests.test_no_new_silent_exceptions tests.test_預警研究驗證` 通過（36/36）。
+  - 時區統一：`python -m unittest tests.test_wave2_taipei_today tests.test_pulse_extras tests.test_margin_cycle_state tests.test_tw_index_charts_rows tests.test_etf_delta_tracker tests.test_etf_paths tests.test_benchmark_research` 通過（46/46）。
+  - 建置契約：`python build_v2.py`、`python build_order.py`、`python -m unittest tests.test_wave2_build_contract tests.test_bundle_fresh`（6/6）與 `node tests/shell_v5_selftest.js` 通過。
+  - WaveDeck 與零資源警告：`python -W error::ResourceWarning -m unittest tests.test_wave2_wavedeck tests.test_bridge_http`（7/7）與 `python -W error::ResourceWarning -m unittest discover -s wavedeck/tests -p test_smoke.py`（25/25）全數零警告通過。
+  - 文件與計畫檢核：`python -m unittest tests.test_dist_scrub`（12/12）與 `python tools/codex/變更驗證.py --check` 通過。
+- 限制與未驗證：依規則 0008 第 13 條未執行完整測試套件；未實際啟動本機 `18432`／正式站 `18434`／WaveDeck `18433` 服務或進行瀏覽器實機截圖；未執行外部發布與同步。
+- 發布狀態：`deploy=false`（待 PR CI 通過後合併，未發布）。
+
 ## 2026-12-29 Wave 1 安全邊界、XSS 防護與維運衛生升級
 
 - 基底：`f18f918daf55d70c01d03d37f0cf007b5fefa6ce`（`origin/main`，#328 的合併提交，由 #327 `7898732e` 合併對齊）；分支 `feat/wave1-security-hygiene`（隔離工作樹 `worktrees/stock-terminal/wave1-security-hygiene`，主工作區 `data/` 未動）。
@@ -17,7 +43,7 @@
   - 前端／主殼：`node --check` 全部改動 JS 檔、`node tests/wave1_xss_selftest.js`（6/6 suites）與 `node tests/shell_v5_selftest.js` 通過；`python -m unittest tests.test_bundle_fresh` 通過。
   - 維運衛生：`python -m unittest tests.test_wave1_ops_hygiene`（4/4）與 Windows PowerShell 5.1 AST 語法檢查通過（0 錯誤）；`python -m unittest tests.test_dist_scrub` 通過。
 - 限制與未驗證：依規則 0008 第 13 條未執行完整測試套件；未實際啟動本機 `18432`／正式站 `18434`／WaveDeck `18433` 服務或執行瀏覽器實機截圖；未執行外部發布與同步。
-- 發布狀態：`deploy=false`（待 PR CI 通過後合併，未發布）。
+- 發布狀態：`deploy=false`（PR #330 已合併於 `87ce5abf`，未發布）。
 
 ## 2026-12-29 驗收 2026-12-28 晚間的前瞻留存，並補記 #327 的合併、正式發布與清理（Private Web 與本機 18432 在 `7898732e`）
 

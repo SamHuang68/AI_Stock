@@ -100,7 +100,7 @@ def _filter_rows(rows: List[Tuple], range_key: Optional[str]) -> List[Tuple]:
         return rows
     rk = (range_key or 'max').lower()
     if rk == 'ytd':
-        start = date.today().replace(month=1, day=1).isoformat()
+        start = taipei_today().replace(month=1, day=1).isoformat()
         return [r for r in rows if r[0] >= start]
     n = _range_days(rk)
     if n is None:
@@ -220,7 +220,7 @@ def ensure_twoii(years: int = 6, force: bool = False) -> List[Tuple]:
 
         rows = _read_csv(TWOII_CSV)
         last = rows[-1][0] if rows else None
-        today = date.today()
+        today = taipei_today()
         # 決定要抓的月份起點
         if last:
             try:
@@ -334,7 +334,7 @@ def ensure_txf(years: int = 5, force: bool = False) -> List[Tuple]:
             return cached[1]
 
         rows = _read_csv(TXF_CSV)
-        today = date.today()
+        today = taipei_today()
         if rows:
             try:
                 last = datetime.strptime(rows[-1][0], '%Y-%m-%d').date()
