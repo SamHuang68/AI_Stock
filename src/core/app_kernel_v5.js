@@ -100,9 +100,22 @@
     if (activePanel === id) activePanel = null;
   }
 
+  /**
+   * Escape HTML special characters for safe interpolation into text or attributes.
+   * @param {*} v Value to escape; null and undefined become empty strings.
+   * @returns {string} HTML-escaped string.
+   */
+  function esc(v) {
+    if (v === null || v === undefined) return '';
+    return String(v).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+  }
+
   window.AppKernel = Object.freeze({
     api: Object.freeze({ request: request, getJson: getJson, postJson: postJson }),
     panels: Object.freeze({ register: registerPanel, activate: activatePanel, dispose: disposePanel }),
+    esc: esc,
     status: function () { return { activePanel: activePanel, registeredPanels: Object.keys(panels).sort() }; }
   });
 }());

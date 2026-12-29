@@ -20,6 +20,18 @@
 
   function $(id) { return document.getElementById(id); }
 
+  /**
+   * Escape HTML special characters for safe interpolation into text or attributes.
+   * @param {*} v Value to escape; null and undefined become empty strings.
+   * @returns {string} HTML-escaped string.
+   */
+  function esc(v) {
+    if (v === null || v === undefined) return '';
+    return String(v).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+  }
+
   function toast(msg) {
     var el = $('toast');
     if (!el) return;
@@ -192,7 +204,7 @@
       ['緊急停止', L.kill_switch]
     ].map(function (pair) {
       var cls = 'chip ' + (pair[1] === 'ok' || pair[1] === 'run' || pair[1] === 'off' ? 'ok' : (pair[1] === 'on' || pair[1] === 'halt' ? 'bad' : 'warn'));
-      return '<span class="' + cls + '"><i class="dot"></i>' + pair[0] + ' · ' + lightLabel(pair[1]) + '</span>';
+      return '<span class="' + cls + '"><i class="dot"></i>' + esc(pair[0]) + ' · ' + esc(lightLabel(pair[1])) + '</span>';
     }).join('');
 
     var ov = s.st_overlay || {};
@@ -239,7 +251,7 @@
       ['策略', p.strategy],
       ['帳戶', p.account]
     ].map(function (row) {
-      return '<div class="kv-row"><span class="lab">' + row[0] + '</span><span class="val">' + row[1] + '</span></div>';
+      return '<div class="kv-row"><span class="lab">' + esc(row[0]) + '</span><span class="val">' + esc(row[1]) + '</span></div>';
     }).join('');
 
     var style = Number(s.style || 50);
@@ -304,11 +316,11 @@
 
     var tags = [];
     (ai.next_watch || []).forEach(function (t) {
-      tags.push('<span class="tag">' + t + '</span>');
+      tags.push('<span class="tag">' + esc(t) + '</span>');
     });
     if (!tags.length && ai.invalidation) {
       tags.push('<span class="tag warn">INVALIDATION_' +
-        (ai.invalidation.side === 'below' ? 'BELOW' : 'ABOVE') + '_' + ai.invalidation.price + '</span>');
+        (ai.invalidation.side === 'below' ? 'BELOW' : 'ABOVE') + '_' + esc(ai.invalidation.price) + '</span>');
     }
     if ($('aiTags')) $('aiTags').innerHTML = tags.join('') || '<span class="tag">—</span>';
 
@@ -364,7 +376,7 @@
         v = (link.status === 'down' || link.fail_safe_kind === 'heartbeat') ? 'bad' : 'warn';
       }
       if (k === 'risk_watchdog' && fsOn) v = 'warn';
-      return '<div class="light ' + lightClass(v) + '"><i></i><span class="name">' + lightNames[k] + '</span><span class="st">' + lightLabel(v) + '</span></div>';
+      return '<div class="light ' + lightClass(v) + '"><i></i><span class="name">' + esc(lightNames[k]) + '</span><span class="st">' + esc(lightLabel(v)) + '</span></div>';
     }).join('');
 
     var a = s.account || {};
@@ -397,14 +409,14 @@
     }
     /* 一頁密度：六格內完成；參考性質改由 pill／acct-note 標示，不再另開 wide 列 */
     $('acct').innerHTML =
-      '<div class="a"><div class="k">昨日餘額' + (isRef ? '（參考）' : '') + '</div><div class="v">' + money(a.yesterday_balance) + '</div></div>' +
-      '<div class="a"><div class="k">當前權益' + (isRef ? '（參考）' : '') + '</div><div class="v">' + money(a.equity) + '</div></div>' +
-      '<div class="a"><div class="k">權益變動</div><div class="v ' + (chg < 0 ? 'down' : 'up') + '">' + money(a.equity_change) + '</div></div>' +
+      '<div class="a"><div class="k">昨日餘額' + (isRef ? '（參考）' : '') + '</div><div class="v">' + esc(money(a.yesterday_balance)) + '</div></div>' +
+      '<div class="a"><div class="k">當前權益' + (isRef ? '（參考）' : '') + '</div><div class="v">' + esc(money(a.equity)) + '</div></div>' +
+      '<div class="a"><div class="k">權益變動</div><div class="v ' + (chg < 0 ? 'down' : 'up') + '">' + esc(money(a.equity_change)) + '</div></div>' +
       '<div class="a"><div class="k">單日回撤</div><div class="v ' + ddCls + '">' +
-        (ddUnknown ? (ddUnknownText + ' / ' + ddLim + '%') : ddPct ? (ddPct.toFixed(2) + '% / ' + ddLim + '%') : ('0% / ' + ddLim + '%')) + '</div></div>' +
-      '<div class="a"><div class="k">券商連線</div><div class="v">' + (a.broker_api || '—') + '</div></div>' +
+        esc(ddUnknown ? (ddUnknownText + ' / ' + ddLim + '%') : ddPct ? (ddPct.toFixed(2) + '% / ' + ddLim + '%') : ('0% / ' + ddLim + '%')) + '</div></div>' +
+      '<div class="a"><div class="k">券商連線</div><div class="v">' + esc(a.broker_api || '—') + '</div></div>' +
       '<div class="a"><div class="k">Email 監控</div><div class="v">' +
-        (((s.lights || {}).email_monitor === 'ok') ? '正常' : lightLabel((s.lights || {}).email_monitor || '—')) +
+        esc(((s.lights || {}).email_monitor === 'ok') ? '正常' : lightLabel((s.lights || {}).email_monitor || '—')) +
       '</div></div>';
 
     var ex = s.exec || {};
@@ -414,7 +426,7 @@
       ['價格', ex.price],
       ['口數', ex.lots]
     ].map(function (row) {
-      return '<div class="kv-row"><span class="lab">' + row[0] + '</span><span class="val">' + row[1] + '</span></div>';
+      return '<div class="kv-row"><span class="lab">' + esc(row[0]) + '</span><span class="val">' + esc(row[1]) + '</span></div>';
     }).join('');
 
     var c = s.costs || {};
@@ -447,28 +459,28 @@
     }
     var modeLabel = prov === 'openai' ? 'OpenAI 雲端' : (prov === 'ollama' ? 'Ollama 本機' : 'Heuristic 規則');
     $('costKv').innerHTML =
-      '<div class="cost-mode"><span class="pill">' + modeLabel + '</span>' +
+      '<div class="cost-mode"><span class="pill">' + esc(modeLabel) + '</span>' +
         (budget
           ? budgetPills
           : (prov === 'openai'
-            ? '<span class="pill">今日 $' + dayUsd + '（尚無費用帳本紀錄）</span>'
+            ? '<span class="pill">今日 $' + esc(dayUsd) + '（尚無費用帳本紀錄）</span>'
             : '<span class="pill">API 費用 $0（非雲端）</span>')) +
       '</div>' +
-      '<div class="a"><div class="k">本次 USD</div><div class="v">' + (c.session_usd != null ? c.session_usd : 0) + '</div></div>' +
-      '<div class="a"><div class="k">今日 USD</div><div class="v">' + (c.day_usd != null ? c.day_usd : 0) + '</div></div>' +
-      '<div class="a"><div class="k">本月 USD</div><div class="v">' + (c.month_usd != null ? c.month_usd : 0) + '</div></div>' +
-      '<div class="a"><div class="k">提供者</div><div class="v">' + (c.provider || '—') + '</div></div>' +
+      '<div class="a"><div class="k">本次 USD</div><div class="v">' + esc(c.session_usd != null ? c.session_usd : 0) + '</div></div>' +
+      '<div class="a"><div class="k">今日 USD</div><div class="v">' + esc(c.day_usd != null ? c.day_usd : 0) + '</div></div>' +
+      '<div class="a"><div class="k">本月 USD</div><div class="v">' + esc(c.month_usd != null ? c.month_usd : 0) + '</div></div>' +
+      '<div class="a"><div class="k">提供者</div><div class="v">' + esc(c.provider || '—') + '</div></div>' +
       '<div class="a"><div class="k">本機／雲端次</div><div class="v">' +
-        (c.local_calls || 0) + '/' + (c.cloud_calls || 0) + '</div></div>' +
+        esc(c.local_calls || 0) + '/' + esc(c.cloud_calls || 0) + '</div></div>' +
       (budget
-        ? '<div class="a"><div class="k">預留 USD</div><div class="v">' + costAmount(budget.reserved_usd) + '</div></div>' +
-          '<div class="a"><div class="k">可用 USD</div><div class="v">' + costAmount(budget.available_usd) + '</div></div>'
+        ? '<div class="a"><div class="k">預留 USD</div><div class="v">' + esc(costAmount(budget.reserved_usd)) + '</div></div>' +
+          '<div class="a"><div class="k">可用 USD</div><div class="v">' + esc(costAmount(budget.available_usd)) + '</div></div>'
         : '') +
       (combined != null
-        ? '<div class="a"><div class="k">ST+WD 合計</div><div class="v">' + combined + '</div></div>'
+        ? '<div class="a"><div class="k">ST+WD 合計</div><div class="v">' + esc(combined) + '</div></div>'
         : '') +
       (stc && stc.costs
-        ? '<div class="a"><div class="k">ST 本機次</div><div class="v">' + (stc.costs.st_local_calls || 0) + '</div></div>'
+        ? '<div class="a"><div class="k">ST 本機次</div><div class="v">' + esc(stc.costs.st_local_calls || 0) + '</div></div>'
         : '');
 
     var prov = (c.provider || 'heuristic').toLowerCase();
@@ -486,10 +498,11 @@
       ['Domain', t.domain],
       ['解析錯', t.parse_errors]
     ].map(function (row) {
-      var v = row[1] == null ? '—' : String(row[1]);
+      var raw = row[1] == null ? '' : String(row[1]);
+      var v = row[1] == null ? '—' : raw;
       if (v.length > 28) v = v.slice(0, 26) + '…';
-      return '<div class="kv-row" title="' + String(row[1] == null ? '' : row[1]).replace(/"/g, '&quot;') +
-        '"><span class="lab">' + row[0] + '</span><span class="val">' + v + '</span></div>';
+      return '<div class="kv-row" title="' + esc(raw) +
+        '"><span class="lab">' + esc(row[0]) + '</span><span class="val">' + esc(v) + '</span></div>';
     }).join('');
   }
 
@@ -667,9 +680,9 @@
           var el = $('costKv');
           if (el && el.innerHTML.indexOf('ST+WD 合計') < 0) {
             el.innerHTML +=
-              '<div class="a"><div class="k">ST+WD 合計</div><div class="v">' + combined + '</div></div>' +
+              '<div class="a"><div class="k">ST+WD 合計</div><div class="v">' + esc(combined) + '</div></div>' +
               '<div class="a"><div class="k">ST 本機次</div><div class="v">' +
-              ((meter.costs && meter.costs.st_local_calls) || 0) + '</div></div>';
+              esc((meter.costs && meter.costs.st_local_calls) || 0) + '</div></div>';
           }
         }
       }
@@ -911,10 +924,10 @@
           var w = window.open('', '_blank', 'noopener');
           if (!w) { console.log(md); toast('已輸出至 console（彈窗被擋）'); return; }
           w.document.write(
-            '<!doctype html><meta charset="utf-8"><title>' + (j.file || 'exec.md') + '</title>' +
+            '<!doctype html><meta charset="utf-8"><title>' + esc(j.file || 'exec.md') + '</title>' +
             '<body style="margin:0;background:#0b111a;color:#d5deea">' +
             '<pre style="margin:0;padding:16px;font:12px/1.45 ui-monospace,monospace;white-space:pre-wrap">' +
-            md.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</pre></body>'
+            esc(md) + '</pre></body>'
           );
           w.document.close();
           toast('執行細節：' + (j.file || 'latest.md'));

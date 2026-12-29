@@ -88,6 +88,19 @@ function clearPosition() {
 function num(v) { if (v == null || v === '-' || v === '--') return null; const n = Number(v); return isFinite(n) ? n : null; }
 function fx(v, d) { const n = num(v); return n == null ? '--' : n.toFixed(d == null ? 2 : d); }
 
+/**
+ * Escape HTML special characters using AppKernel.esc with a standalone fallback.
+ * @param {*} v Value to escape.
+ * @returns {string} HTML-escaped string.
+ */
+function _posEsc(v) {
+  if (typeof window !== 'undefined' && window.AppKernel && typeof window.AppKernel.esc === 'function') {
+    return window.AppKernel.esc(v);
+  }
+  if (v === null || v === undefined) return '';
+  return String(v).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+}
+
 // ── Signal engine: rule-based technical recommendations ─────
 function generateSignals() {
   const signals = [];
@@ -366,14 +379,16 @@ function renderPositionList() {
       (ref != null && prevClose != null && prevClose > 0 ? (ref - prevClose) / prevClose * 100 : null);
     const dayCol = window.Colors ? Colors.dir(code, dayChangePct) : (dayChangePct == null ? 'var(--tlo)' : (dayChangePct >= 0 ? 'var(--red)' : 'var(--green)'));
     const lotsTxt = (p.shares % 1000 === 0) ? `${p.shares / 1000}張` : `${p.shares}股`;
-    h += `<div data-act="goto-pos" data-sym="${code}" data-mkt="${p.mkt || 'TW'}"
+    const safeCode = _posEsc(code);
+    const safeMkt = _posEsc(p.mkt || 'TW');
+    h += `<div data-act="goto-pos" data-sym="${safeCode}" data-mkt="${safeMkt}"
        style="display:flex;justify-content:space-between;align-items:center;padding:7px 12px;border-bottom:1px solid var(--border);cursor:pointer;background:${isActive ? 'var(--gold-s)' : 'transparent'};transition:background .12s"
        onmouseover="if(!this.dataset.active)this.style.background='var(--bg3)'"
        onmouseout="this.style.background='${isActive ? 'var(--gold-s)' : 'transparent'}'"
        ${isActive ? 'data-active="1"' : ''}>
       <div style="display:flex;flex-direction:column;gap:2px;min-width:0">
-        <span style="font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:700;color:${isActive ? 'var(--gold)' : 'var(--thi)'};letter-spacing:.5px">${code}</span>
-        <span style="font-family:'JetBrains Mono',monospace;font-size:8.5px;color:var(--tlo)">${lotsTxt} @ ${p.entry.toFixed(2)}</span>
+        <span style="font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:700;color:${isActive ? 'var(--gold)' : 'var(--thi)'};letter-spacing:.5px">${safeCode}</span>
+        <span style="font-family:'JetBrains Mono',monospace;font-size:8.5px;color:var(--tlo)">${_posEsc(lotsTxt)} @ ${p.entry.toFixed(2)}</span>
       </div>
       <div style="text-align:right">
         <div style="font-family:'JetBrains Mono',monospace;font-size:10.5px;font-weight:700;color:${pnlCol}">${pnlPct == null ? '—' : '持有 ' + (pnlPct >= 0 ? '+' : '') + pnlPct.toFixed(1) + '%'}</div>
@@ -399,7 +414,7 @@ function renderPosition() {
   const c = pos && pos.quoteTimestampMs ? pos.lastPrice : currentPositionPrice();
 
   let h = renderPositionList();
-  h += `<div class="stat-hdr">倉位管理 · ${S.sym}</div>`;
+  h += `<div class="stat-hdr">倉位管理 · ${_posEsc(S.sym)}</div>`;
 
   // ── Current position block ──
   if (pos) {
@@ -448,16 +463,16 @@ function renderPosition() {
 
   h += `<div class="stat-sect">${pos ? '更新倉位' : '建立倉位'}</div>`;
   h += `<div style="padding:8px 12px;display:flex;flex-direction:column;gap:6px">
-    <input id="pos-entry" data-sym="${escapeHtml(S.sym)}" data-mkt="${escapeHtml(S.mkt)}" type="text" inputmode="decimal" autocomplete="off" placeholder="進場價" value="${pos?.entry ?? ''}"  style="${inpStyle()}">
+    <input id="pos-entry" data-sym="${escapeHtml(S.sym)}" data-mkt="${escapeHtml(S.mkt)}" type="text" inputmode="decimal" autocomplete="off" placeholder="進場價" value="${escapeHtml(pos?.entry ?? '')}"  style="${inpStyle()}">
     <div style="display:flex;gap:4px">
-      <input id="pos-shares" type="text" inputmode="numeric" autocomplete="off" placeholder="${unitLot ? '張數' : '股數'}" value="${sharesDisplay}" style="${inpStyle()};flex:1">
+      <input id="pos-shares" type="text" inputmode="numeric" autocomplete="off" placeholder="${unitLot ? '張數' : '股數'}" value="${escapeHtml(sharesDisplay)}" style="${inpStyle()};flex:1">
       <select id="pos-unit" style="${inpStyle()};width:64px;cursor:pointer">
         <option value="lot" ${unitLot ? 'selected' : ''}>張</option>
         <option value="share" ${!unitLot ? 'selected' : ''}>股</option>
       </select>
     </div>
-    <input id="pos-target" type="text" inputmode="decimal" autocomplete="off" placeholder="停利價（可空）" value="${pos?.target ?? ''}" style="${inpStyle('var(--green)')}">
-    <input id="pos-stop"   type="text" inputmode="decimal" autocomplete="off" placeholder="停損價（可空）" value="${pos?.stop ?? ''}"   style="${inpStyle('var(--red)')}">
+    <input id="pos-target" type="text" inputmode="decimal" autocomplete="off" placeholder="停利價（可空）" value="${escapeHtml(pos?.target ?? '')}" style="${inpStyle('var(--green)')}">
+    <input id="pos-stop"   type="text" inputmode="decimal" autocomplete="off" placeholder="停損價（可空）" value="${escapeHtml(pos?.stop ?? '')}"   style="${inpStyle('var(--red)')}">
     <textarea id="pos-notes" placeholder="進場理由 / 筆記" style="${inpStyle()};resize:vertical;min-height:50px;line-height:1.5">${escapeHtml(pos?.notes || '')}</textarea>
     <button id="pos-save-btn" data-act="save-pos" style="padding:9px;background:var(--gold);border:none;border-radius:4px;color:#060A12;font-family:monospace;font-size:11px;font-weight:700;cursor:pointer;letter-spacing:1px;margin-top:4px">${pos ? '✓ 更新倉位' : '＋ 儲存倉位'}</button>
     <div id="pos-toast" style="display:none;padding:6px;background:rgba(74,222,128,.12);border:1px solid var(--gbdr);border-radius:4px;color:var(--green);font-family:monospace;font-size:9.5px;text-align:center;letter-spacing:.5px"></div>
@@ -495,7 +510,7 @@ function renderPosition() {
     return `background:var(--bg3);border:1px solid ${borderC || 'var(--border)'};border-radius:4px;padding:6px 9px;color:${borderC || 'var(--thi)'};font-family:monospace;font-size:11px;outline:none`;
   }
   function escapeHtml(s) {
-    return String(s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+    return _posEsc(s);
   }
 }
 
@@ -587,7 +602,7 @@ function renderPositionPanel() {
   try { el.innerHTML = renderPosition(); attachPosition(); }
   catch (err) {
     console.error('[v2] renderPositionPanel threw:', err);
-    el.innerHTML = `<div style="padding:14px;color:var(--red);font-family:monospace;font-size:10px">render error: ${err.message}</div>`;
+    el.innerHTML = `<div style="padding:14px;color:var(--red);font-family:monospace;font-size:10px">render error: ${_posEsc(err && err.message ? err.message : err)}</div>`;
   }
 }
 window.renderPositionPanel = renderPositionPanel;

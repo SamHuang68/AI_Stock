@@ -16,11 +16,11 @@ if [[ "${MODE}" == "rebuild" ]]; then OPEN_BROWSER=0; fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 PY="${PYTHON:-python3}"
-PORT=18432
+PORT="${ST_PORT:-18432}"
 # tip UX：永遠開總覽，勿開無 hash 的舊圖表殼
 URL="http://127.0.0.1:${PORT}/#pulse"
 
-TIP_BRANCH="cursor/st51-docs-ux-on-tip-3497"
+TIP_BRANCH="main"
 if [[ -f "${ROOT}/TIP_BRANCH" ]]; then
   TIP_BRANCH="$(tr -d '[:space:]' < "${ROOT}/TIP_BRANCH")"
 fi
@@ -31,7 +31,7 @@ fi
 
 is_legacy_branch() {
   case "$1" in
-    main|master|cursor/http-client-pool-3497|cursor/range-period-change-b5cf) return 0 ;;
+    cursor/http-client-pool-3497|cursor/range-period-change-b5cf) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -68,11 +68,10 @@ if [[ "${MODE}" == "pull" ]]; then
     exit 2
   fi
   echo "[1/4] git fetch / pull → ${TARGET_BRANCH}"
-  if git diff --quiet 2>/dev/null && git diff --cached --quiet 2>/dev/null; then
-    :
-  else
-    echo "       stash local changes"
-    git stash push -m "auto: go.sh pull before switch" || true
+  if ! git diff --quiet 2>/dev/null || ! git diff --cached --quiet 2>/dev/null; then
+    echo "[BLOCK] Local uncommitted changes detected; refusing to auto-save or discard work."
+    echo "        Commit or save your local changes manually, then retry."
+    exit 1
   fi
   git fetch origin "${TARGET_BRANCH}" || git fetch origin || true
   git checkout "${TARGET_BRANCH}"
@@ -93,18 +92,14 @@ if ! grep -q 'shell_v5.js' "${ROOT}/stock_terminal_v2.html" \
   exit 1
 fi
 
-echo "[stop] free port ${PORT}"
-if command -v fuser >/dev/null 2>&1; then
-  fuser -k "${PORT}/tcp" 2>/dev/null || true
-elif command -v lsof >/dev/null 2>&1; then
-  PIDS="$(lsof -tiTCP:${PORT} -sTCP:LISTEN 2>/dev/null || true)"
-  if [[ -n "${PIDS}" ]]; then
-    # shellcheck disable=SC2086
-    kill ${PIDS} 2>/dev/null || true
-    sleep 0.4
-  fi
+# Safety contract (matching go.ps1 ST-PORT-GUARD): never blindly terminate
+# an unknown process listening on PORT. Refuse safely if the port is occupied.
+echo "[check] verify port ${PORT} is free"
+if "${PY}" -c "import socket, sys; s = socket.socket(socket.AF_INET, socket.SOCK_STREAM); s.settimeout(0.5); rc = s.connect_ex(('127.0.0.1', int(sys.argv[1]))); s.close(); sys.exit(0 if rc == 0 else 1)" "${PORT}" 2>/dev/null; then
+  echo "[BLOCK] ST-PORT-GUARD: Port ${PORT} is already in use by an existing process."
+  echo "        Refusing to terminate unknown listener. Stop it manually or set ST_PORT to another port."
+  exit 1
 fi
-sleep 0.3
 
 mkdir -p "${ROOT}/logs"
 echo "[start] server/server.py → 127.0.0.1:${PORT}"

@@ -1,8 +1,8 @@
 ## 2026-12-29 大盤歷史改為每個交易日收盤後自動同步，預警研究等有起點價格才凍結，並補記 #328 的合併與清理
 
-- 基底：`f18f918daf55d70c01d03d37f0cf007b5fefa6ce`（origin/main，#328 的合併提交）；分支 `claude/warning-study-samples`。程式動 `server/pulse_history.py`、`server/server.py`、`server/預警研究驗證.py`。**本節的程式變更尚未合併、尚未發布**：兩套安裝的程式都是 `7898732e…`。證據在 `AI-Workspace\docs\stock-terminal\warning-study-samples-20261229\`（不在 Git 內）。時間除另外標示外都是台北時間 2026-12-29。
+- 基底：`f18f918daf55d70c01d03d37f0cf007b5fefa6ce`（origin/main，#328 的合併提交）；分支 `claude/warning-study-samples`。PR #329 開啟後，main 先合併了 #330（Wave 1，下面一節），已把 `87ce5abfdcf9008be0640e0f23262c383b135b60` 合併進本分支；兩邊只有 `server/server.py`、修訂紀錄與驗證計畫重疊，修改都保留。程式動 `server/pulse_history.py`、`server/server.py`、`server/預警研究驗證.py`。**本節的程式變更尚未合併、尚未發布**：兩套安裝的程式都是 `7898732e…`。證據在 `AI-Workspace\docs\stock-terminal\warning-study-samples-20261229\`（不在 Git 內）。時間除另外標示外都是台北時間 2026-12-29。
 - 授權與範圍：Sam 指示「先查原因」，唯讀查清後再指示「四項一起修」。合併、發布與清理另需授權。
-- 現象：下面一節（2026-12-29 驗收）記錄的「預警研究記錄累積不到有效樣本」。追查後確認有四個各自獨立的原因，只修其中一個，成果仍會全部是 `unknown`；而且第一個原因不只影響影子研究，**更正下面一節「只影響這份影子研究的樣本」的說法**。
+- 現象：2026-12-28 晚間驗收那一節記錄的「預警研究記錄累積不到有效樣本」。追查後確認有四個各自獨立的原因，只修其中一個，成果仍會全部是 `unknown`；而且第一個原因不只影響影子研究，**更正 2026-12-28 晚間驗收那一節「只影響這份影子研究的樣本」的說法**。
 - 根因（兩套相同）：
   1. `pulse_history.sync()` 只在伺服器啟動與畫面手動按「更新中心」時執行，沒有每日排程。最後一次是 12-27 發布重啟時（正式站 10:44、本機 10:49），所以指數、漲跌家數與法人歷史到 12-29 都還停在 12-24。脈動頁的走勢與歷史圖、決策中心的「漲跌家數較近三日」都用到這份舊資料；後者會參與其中一種盤勢判斷，是否真的改變過結論沒有證明。
   2. `history(kind='index')` 的每一列沒有 `source`（只有外層有），而研究要求每列都有來源。正式站 80 列在修正前全部被拒絕，只補來源就全部通過。
@@ -30,7 +30,28 @@
 - 發現但沒有修：既有預警事件帳本（`signal_trials`）的成果判定不檢查收盤列是不是盤中暫存值；如果服務在盤中重新啟動，當天的盤中價可能被當成收盤並固定下來。這是讀程式得知，沒有查過是否真的發生。
 - #328 的合併：一個提交 `8990d777e7ceb0c0a272587b314eb6c372247455`，合併提交 `f18f918d…`，GitHub 記錄 2026-12-29 08:14:52 UTC（台北 16:14:52），以 merge commit 合併，內容樹（`ae26f83a5146bd2c2e1d2e45ec31c83d28cb412d`）與受測提交相同。合併前三項檢查與 main 的 push CI（run `52479757949`）都成功。Codex 審查因用量上限沒有執行，沒有獨立審查。只改文件，不需要發布。
 - 清理：確認 #328 已合併後，移除工作樹 `revision-release-327`，並刪除分支（本機與遠端）`claude/revision-release-327`。
-- 主工作樹：仍在 `c883ceef635489f9b5b6bd48c485a61427190448`，**沒有更新**，落後 main 二十個合併；執行期修改原樣留著。
+- 主工作樹：仍在 `c883ceef635489f9b5b6bd48c485a61427190448`，**沒有更新**，落後 main 二十一個合併（計入 #330）；執行期修改原樣留著。
+
+## 2026-12-29 Wave 1 安全邊界、XSS 防護與維運衛生升級
+
+- 基底：`f18f918daf55d70c01d03d37f0cf007b5fefa6ce`（`origin/main`，#328 的合併提交，由 #327 `7898732e` 合併對齊）；分支 `feat/wave1-security-hygiene`（隔離工作樹 `worktrees/stock-terminal/wave1-security-hygiene`，主工作區 `data/` 未動）。
+- 授權與範圍：依全端架構盤點報告之 Wave 1（低風險高防禦）清單，由 Sam 指示「蜂群啟動wave1」推進，採三路檔案零重疊實作與局部驗證；後續依 Sam 指示依序 Wave 1 → Wave 2 → Wave 3 推送開 PR、跑 CI 並合併（不發布）。
+- 修正內容：
+  - **後端與閘道安全**（`server/quote_api.py`、`server/server.py`、`server/private_web_gateway.py`）：
+    - 抽出 `normalize_symbol()`（單次 `unquote` + 白名單正規式，完整保留 `^TWII`、`DX-Y.NYB`、`GC=F`、`2330.TW` 與 `__MARGIN_RATIO__` 等既有代號與合成鍵）、`validate_range()` 與 `validate_interval()`，套用於 `/yf/`、`/quote/`、`/keystats/`、`/fundamental/`、`/valuation/`、`_handle_single()`、`_handle_batch()` 與 `quote_api.fetch_one()`；無效輸入回傳 400 JSON 錯誤，`_fetch_keystats_html()` 改以 `quote(sym, safe="")` 編碼。
+    - `private_web_gateway.route_permission()` 禁止 `reader` 透過 GET/HEAD 查詢參數（`refresh`、`nocache`、`action`，排除明確假值如 `refresh=0`）觸發高成本快取失效或掃描；`POST /gateway/logout` 改採 `_strict_same_origin()`，拒收缺少 `Origin` 或 `Origin: null` 的跨站登出請求。
+  - **前端與 WaveDeck XSS 防護**（`src/core/app_kernel_v5.js`、`src/alert/alert_push_v3.js`、`src/screener/wizard_v3.js`、`src/core/position_v2.js`、`wavedeck/web/js/deck.js`）：
+    - 在 `AppKernel` 新增權威 `AppKernel.esc(v)`（跳脫 `& < > " '`），並為上述四個模組補齊 `innerHTML` 與屬性插值跳脫（保留既有桌機 5+5 與手機兩欄版面、保留 `wizard_v3.js` 換行轉 `<br>` 語意）。
+  - **維運安全與儲存庫衛生**（`scripts/go.sh`、`.gitignore`、`wavedeck/start_wavedeck.ps1`）：
+    - `scripts/go.sh` 對齊 `go.ps1` 安全契約：不再把 `main` 視為舊分支阻擋、移除自動 `git stash` 與 `fuser`/`lsof` 依埠強殺，改為唯讀埠佔用檢測與安全拒絕（`ST-PORT-GUARD`）。
+    - `.gitignore` 補入 `data/update_jobs.sqlite3`、`data/update_jobs.sqlite3-shm`、`data/update_jobs.sqlite3-wal`。
+    - `wavedeck/start_wavedeck.ps1` 新增 `Invoke-WaveDeckLogRotation`（相容 PowerShell 5.1 與 pwsh 7+），僅保留最新 20 份 `launcher-*.log`，不動其他檔案且遇鎖檔不阻斷啟動。
+- 驗證結果：
+  - 後端／閘道：`python -m unittest tests.test_wave1_security tests.test_private_web_gateway tests.test_server_http_security tests.test_quote_api tests.test_no_new_silent_exceptions tests.test_server_handler_wiring` 通過（68 項測試全過）。
+  - 前端／主殼：`node --check` 全部改動 JS 檔、`node tests/wave1_xss_selftest.js`（6/6 suites）與 `node tests/shell_v5_selftest.js` 通過；`python -m unittest tests.test_bundle_fresh` 通過。
+  - 維運衛生：`python -m unittest tests.test_wave1_ops_hygiene`（4/4）與 Windows PowerShell 5.1 AST 語法檢查通過（0 錯誤）；`python -m unittest tests.test_dist_scrub` 通過。
+- 限制與未驗證：依規則 0008 第 13 條未執行完整測試套件；未實際啟動本機 `18432`／正式站 `18434`／WaveDeck `18433` 服務或執行瀏覽器實機截圖；未執行外部發布與同步。
+- 發布狀態：`deploy=false`（待 PR CI 通過後合併，未發布）。
 
 ## 2026-12-29 驗收 2026-12-28 晚間的前瞻留存，並補記 #327 的合併、正式發布與清理（Private Web 與本機 18432 在 `7898732e`）
 
