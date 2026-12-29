@@ -2,7 +2,7 @@
   "project": "SamHuang68/AI_Stock",
   "schemaVersion": 1,
   "scope": "targeted",
-  "baseCommit": "f18f918daf55d70c01d03d37f0cf007b5fefa6ce",
+  "baseCommit": "87ce5abfdcf9008be0640e0f23262c383b135b60",
   "documentation": [
     "docs/revision.md"
   ],
@@ -152,7 +152,7 @@
       "id": "文件不含絕對使用者路徑",
       "kind": "unittest",
       "timeoutSeconds": 600,
-      "reason": "修訂紀錄更新；由 test_dist_scrub 確認文件不含絕對使用者路徑",
+      "reason": "修訂紀錄與新增測試檔更新；由 test_dist_scrub 確認文件與測試檔不含敏感或個人路徑",
       "targets": [
         "tests.test_dist_scrub"
       ],
@@ -161,6 +161,10 @@
       ],
       "inputs": [
         "docs/revision.md",
+        "tests/test_wave2_backend_perf.py",
+        "tests/test_wave2_build_contract.py",
+        "tests/test_wave2_taipei_today.py",
+        "tests/test_wave2_wavedeck.py",
         "tests/test_dist_scrub.py"
       ]
     }

@@ -85,6 +85,29 @@ function Open-WaveDeckBrowser {
     Start-Process -FilePath "http://127.0.0.1:$Port/" -ErrorAction Stop
 }
 
+# 保留最新的 launcher-*.log 檔案並安全清理較舊的啟動日誌，不觸碰其他檔案且不因鎖定失敗阻擋啟動。
+function Invoke-WaveDeckLogRotation {
+    param(
+        [Parameter(Mandatory = $true)][string]$LogsDir,
+        [ValidateRange(1, 1000)][int]$KeepCount = 20
+    )
+    if (-not (Test-Path -LiteralPath $LogsDir -PathType Container)) { return }
+    $launcherLogs = @(
+        Get-ChildItem -LiteralPath $LogsDir -Filter 'launcher-*.log' -File -ErrorAction SilentlyContinue |
+            Sort-Object -Property LastWriteTimeUtc, Name -Descending
+    )
+    if ($launcherLogs.Count -le $KeepCount) { return }
+    $staleLogs = $launcherLogs | Select-Object -Skip $KeepCount
+    foreach ($file in $staleLogs) {
+        try {
+            Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
+        } catch {
+            # 忽略遭鎖定或無法刪除的舊日誌，確保不影響 WaveDeck 啟動。
+            Write-Verbose "無法清理舊 WaveDeck 日誌 $($file.FullName)：$($_.Exception.Message)"
+        }
+    }
+}
+
 function Invoke-WaveDeckLaunch {
     param([string]$WaveDeckRoot, [switch]$NoBrowser, [int]$TimeoutSec = 30)
     try {
@@ -100,6 +123,7 @@ function Invoke-WaveDeckLaunch {
             if ($watch.Elapsed.TotalSeconds -ge $TimeoutSec) { throw 'Python 路徑解析已用完等待期限，未啟動程序。' }
             $logs = Join-Path $WaveDeckRoot 'logs'
             New-Item -ItemType Directory -Path $logs -Force -ErrorAction Stop | Out-Null
+            Invoke-WaveDeckLogRotation -LogsDir $logs -KeepCount 20
             $logId = [Guid]::NewGuid().ToString('N')
             $stdout = Join-Path $logs "launcher-$logId-stdout.log"
             $stderr = Join-Path $logs "launcher-$logId-stderr.log"

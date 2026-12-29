@@ -62,6 +62,13 @@ from overnight_intraday_routes import OvernightIntradayRoutesMixin
 from options_routes import OptionsRoutesMixin
 from pulse_routes import PulseRoutesMixin
 from pulse_updates import PulseUpdates
+from quote_api import (
+    VALID_INTERVALS,
+    VALID_RANGES,
+    normalize_symbol,
+    validate_interval,
+    validate_range,
+)
 from 更新路由 import UpdateRoutesMixin, configure_updates, coordinator as _update_coordinator
 from pulse_layout import pulse_layout_probe
 from pulse_runtime import pulse_extras_pool as _pulse_extras_pool, pulse_side_pool as _pulse_side_pool, pulse_quote_pool as _pulse_quote_pool
@@ -952,12 +959,9 @@ def _get_tw_names():
     return m
 
 
-def _safe_sym(s):
-    # 安全(v3.9 review):股票代號白名單,防止把惡意字元(/ @ : ? #)串進 Yahoo URL(SSRF)。
-    # 允許:英數 + 指數/期貨/市場常見符號 . ^ = - % _(如 ^TWII、GC=F、2330.TW、%5ETWOII)。
-    if not s or len(s) > 20:
-        return False
-    return all(c.isalnum() or c in '.^=-%_' for c in s)
+def _safe_sym(s: str) -> bool:
+    """驗證股票／指數／合成圖代號是否符合單次解碼後的嚴格白名單。"""
+    return normalize_symbol(s) is not None
 
 
 _TXF_STAMP_LOG = {}   # 'night:future' -> 最近一次記錄的 monotonic 秒數
@@ -2732,8 +2736,8 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
         elif p.startswith('/yf/batch'):
             self._handle_batch()
         elif p.startswith('/yf/'):
-            sym = unquote(p[4:].split('?')[0])
-            if not _safe_sym(sym): self._err('bad symbol', 400); return
+            sym = normalize_symbol(p[4:].split('?')[0])
+            if not sym: self._err('bad symbol', 400); return
             self._handle_single(sym)
         elif p.startswith('/etf-delta'):
             self._handle_etf_delta()
@@ -2744,8 +2748,8 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
         elif p == '/quote-batch' or p.startswith('/quote-batch?'):
             self._handle_quote_batch()
         elif p.startswith('/quote/'):
-            sym = unquote(p[7:].split('?')[0])
-            if not _safe_sym(sym): self._err('bad symbol', 400); return
+            sym = normalize_symbol(p[7:].split('?')[0])
+            if not sym: self._err('bad symbol', 400); return
             self._handle_quote(sym)
         elif p.split('?')[0] in ('/daily-cache/refresh', '/daily-cache/cancel'):
             self._method_not_allowed('POST')
@@ -2780,13 +2784,16 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
             rest = unquote(p[9:].split('?')[0]).strip('/')
             self._handle_holders(rest)
         elif p.startswith('/keystats/'):
-            sym = unquote(p[10:].split('?')[0])
+            sym = normalize_symbol(p[10:].split('?')[0])
+            if not sym: self._err('bad symbol', 400); return
             self._handle_keystats(sym)
         elif p.startswith('/fundamental/'):
-            sym = unquote(p[13:].split('?')[0])
+            sym = normalize_symbol(p[13:].split('?')[0])
+            if not sym: self._err('bad symbol', 400); return
             self._handle_fundamental(sym)
         elif p.startswith('/valuation/'):
-            sym = unquote(p[11:].split('?')[0])
+            sym = normalize_symbol(p[11:].split('?')[0])
+            if not sym: self._err('bad symbol', 400); return
             self._handle_valuation(sym)
         elif p == '/marketflow' or p.startswith('/marketflow?'):
             self._handle_marketflow()
@@ -3485,26 +3492,48 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
         except Exception as e:
             self._err('llm-gate: ' + str(e), 500)
 
-    def _handle_single(self, sym):
+    def _handle_single(self, sym: str) -> None:
+        """處理單一標的歷史 K 線查詢，驗證代號、range 與 interval 白名單。"""
+        clean_sym = normalize_symbol(sym)
+        if not clean_sym:
+            self._err('bad symbol', 400)
+            return
         qs = parse_qs(urlparse(self.path).query)
-        rng      = qs.get('range',    [None])[0]
-        interval = qs.get('interval', [None])[0]
-        _, data, _ = fetch_one(sym, rng, interval)
+        try:
+            rng = validate_range(qs.get('range', [None])[0])
+            interval = validate_interval(qs.get('interval', [None])[0])
+        except ValueError as exc:
+            self._err(str(exc), 400)
+            return
+        _, data, _ = fetch_one(clean_sym, rng, interval)
         if data:
             self._ok(data)
         else:
             self._err('fetch failed', 502)
 
-    def _handle_batch(self):
+    def _handle_batch(self) -> None:
+        """處理多標的批次歷史 K 線查詢，驗證所有代號、range 與 interval 白名單。"""
         qs = parse_qs(urlparse(self.path).query)
-        syms = [s.strip() for s in qs.get('syms', [''])[0].split(',') if s.strip()]
-        rng      = qs.get('range',    [None])[0]
-        interval = qs.get('interval', [None])[0]
+        raw_syms = [s.strip() for s in qs.get('syms', [''])[0].split(',') if s.strip()]
+        try:
+            rng = validate_range(qs.get('range', [None])[0])
+            interval = validate_interval(qs.get('interval', [None])[0])
+        except ValueError as exc:
+            self._err(str(exc), 400)
+            return
         # nocache=1 → bypass LRU. Used by wl_live_v3.js so watchlist polling
         # always gets fresh Yahoo data (LRUCache has no TTL).
-        nocache  = qs.get('nocache',  ['0'])[0] == '1'
-        if not syms:
-            self._ok(b'{}'); return
+        nocache = qs.get('nocache', ['0'])[0] == '1'
+        if not raw_syms:
+            self._ok(b'{}')
+            return
+        syms: list[str] = []
+        for raw_s in raw_syms:
+            norm_s = normalize_symbol(raw_s)
+            if not norm_s:
+                self._err(f'bad symbol: {raw_s[:32]}', 400)
+                return
+            syms.append(norm_s)
         results = {}
         futures = {}
         for s in syms:
@@ -4345,7 +4374,7 @@ class Handler(ResearchIntegrationRoutesMixin, ResearchWorkflowRoutesMixin, Updat
         """Legacy HTML scrape fallback (regex on Yahoo Finance quote page)."""
         out = {'symbol': sym, '_source': 'yahoo-html'}
         try:
-            url = f'https://finance.yahoo.com/quote/{sym}'
+            url = f'https://finance.yahoo.com/quote/{quote(sym, safe="")}'
             req = urllib.request.Request(url, headers=YF_HEADERS)
             with urllib.request.urlopen(req, timeout=12) as resp:
                 html = resp.read().decode('utf-8', 'replace')

@@ -1,6 +1,6 @@
-## 2026-12-29 Wave 2 核心穩定性、效能止血與建置／WaveDeck 隔離升級（本機候選，未推送、未發布）
+## 2026-12-29 Wave 2 核心穩定性、效能止血與建置／WaveDeck 隔離升級
 
-- 基底：`f18f918daf55d70c01d03d37f0cf007b5fefa6ce`（`origin/main`，#328 的合併提交）；分支 `feat/wave2-stability-perf`（隔離工作樹 `worktrees/stock-terminal/wave2-stability-perf`，主工作區 `data/` 未動）。
+- 基底：`87ce5abfdcf9008be0640e0f23262c383b135b60`（`origin/main`，PR #330 Wave 1 的合併提交）；分支 `feat/wave2-stability-perf`（隔離工作樹 `worktrees/stock-terminal/wave2-stability-perf`，主工作區 `data/` 未動）。
 - 授權與範圍：依全端架構盤點報告之 Wave 2 清單，由 Sam 指示「蜂群啟動 wave2」推進，採四路檔案零重疊實作與局部驗證；本機 commit 完成後不自動推送、不發布、不執行完整掃描測試。
 - 修正內容：
   - **後端併發隔離與 SQL 效能**（`server/server.py`、`server/預警研究驗證.py`）：
@@ -22,7 +22,28 @@
   - WaveDeck 與零資源警告：`python -W error::ResourceWarning -m unittest tests.test_wave2_wavedeck tests.test_bridge_http`（7/7）與 `python -W error::ResourceWarning -m unittest discover -s wavedeck/tests -p test_smoke.py`（25/25）全數零警告通過。
   - 文件與計畫檢核：`python -m unittest tests.test_dist_scrub`（12/12）與 `python tools/codex/變更驗證.py --check` 通過。
 - 限制與未驗證：依規則 0008 第 13 條未執行完整測試套件；未實際啟動本機 `18432`／正式站 `18434`／WaveDeck `18433` 服務或進行瀏覽器實機截圖；未執行外部發布與同步。
-- 發布狀態：`push=false`、`deploy=false`（僅本機分支提交，未合併、未推送、未發布）。
+- 發布狀態：`deploy=false`（待 PR CI 通過後合併，未發布）。
+
+## 2026-12-29 Wave 1 安全邊界、XSS 防護與維運衛生升級
+
+- 基底：`f18f918daf55d70c01d03d37f0cf007b5fefa6ce`（`origin/main`，#328 的合併提交，由 #327 `7898732e` 合併對齊）；分支 `feat/wave1-security-hygiene`（隔離工作樹 `worktrees/stock-terminal/wave1-security-hygiene`，主工作區 `data/` 未動）。
+- 授權與範圍：依全端架構盤點報告之 Wave 1（低風險高防禦）清單，由 Sam 指示「蜂群啟動wave1」推進，採三路檔案零重疊實作與局部驗證；後續依 Sam 指示依序 Wave 1 → Wave 2 → Wave 3 推送開 PR、跑 CI 並合併（不發布）。
+- 修正內容：
+  - **後端與閘道安全**（`server/quote_api.py`、`server/server.py`、`server/private_web_gateway.py`）：
+    - 抽出 `normalize_symbol()`（單次 `unquote` + 白名單正規式，完整保留 `^TWII`、`DX-Y.NYB`、`GC=F`、`2330.TW` 與 `__MARGIN_RATIO__` 等既有代號與合成鍵）、`validate_range()` 與 `validate_interval()`，套用於 `/yf/`、`/quote/`、`/keystats/`、`/fundamental/`、`/valuation/`、`_handle_single()`、`_handle_batch()` 與 `quote_api.fetch_one()`；無效輸入回傳 400 JSON 錯誤，`_fetch_keystats_html()` 改以 `quote(sym, safe="")` 編碼。
+    - `private_web_gateway.route_permission()` 禁止 `reader` 透過 GET/HEAD 查詢參數（`refresh`、`nocache`、`action`，排除明確假值如 `refresh=0`）觸發高成本快取失效或掃描；`POST /gateway/logout` 改採 `_strict_same_origin()`，拒收缺少 `Origin` 或 `Origin: null` 的跨站登出請求。
+  - **前端與 WaveDeck XSS 防護**（`src/core/app_kernel_v5.js`、`src/alert/alert_push_v3.js`、`src/screener/wizard_v3.js`、`src/core/position_v2.js`、`wavedeck/web/js/deck.js`）：
+    - 在 `AppKernel` 新增權威 `AppKernel.esc(v)`（跳脫 `& < > " '`），並為上述四個模組補齊 `innerHTML` 與屬性插值跳脫（保留既有桌機 5+5 與手機兩欄版面、保留 `wizard_v3.js` 換行轉 `<br>` 語意）。
+  - **維運安全與儲存庫衛生**（`scripts/go.sh`、`.gitignore`、`wavedeck/start_wavedeck.ps1`）：
+    - `scripts/go.sh` 對齊 `go.ps1` 安全契約：不再把 `main` 視為舊分支阻擋、移除自動 `git stash` 與 `fuser`/`lsof` 依埠強殺，改為唯讀埠佔用檢測與安全拒絕（`ST-PORT-GUARD`）。
+    - `.gitignore` 補入 `data/update_jobs.sqlite3`、`data/update_jobs.sqlite3-shm`、`data/update_jobs.sqlite3-wal`。
+    - `wavedeck/start_wavedeck.ps1` 新增 `Invoke-WaveDeckLogRotation`（相容 PowerShell 5.1 與 pwsh 7+），僅保留最新 20 份 `launcher-*.log`，不動其他檔案且遇鎖檔不阻斷啟動。
+- 驗證結果：
+  - 後端／閘道：`python -m unittest tests.test_wave1_security tests.test_private_web_gateway tests.test_server_http_security tests.test_quote_api tests.test_no_new_silent_exceptions tests.test_server_handler_wiring` 通過（68 項測試全過）。
+  - 前端／主殼：`node --check` 全部改動 JS 檔、`node tests/wave1_xss_selftest.js`（6/6 suites）與 `node tests/shell_v5_selftest.js` 通過；`python -m unittest tests.test_bundle_fresh` 通過。
+  - 維運衛生：`python -m unittest tests.test_wave1_ops_hygiene`（4/4）與 Windows PowerShell 5.1 AST 語法檢查通過（0 錯誤）；`python -m unittest tests.test_dist_scrub` 通過。
+- 限制與未驗證：依規則 0008 第 13 條未執行完整測試套件；未實際啟動本機 `18432`／正式站 `18434`／WaveDeck `18433` 服務或執行瀏覽器實機截圖；未執行外部發布與同步。
+- 發布狀態：`deploy=false`（PR #330 已合併於 `87ce5abf`，未發布）。
 
 ## 2026-12-29 驗收 2026-12-28 晚間的前瞻留存，並補記 #327 的合併、正式發布與清理（Private Web 與本機 18432 在 `7898732e`）
 
