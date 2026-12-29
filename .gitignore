@@ -176,3 +176,8 @@ assets/docs/archify/*.visual-check.*
 data/macro_seeds/*.source.json
 data/macro_seeds/*.tmp
 data/macro_seeds/*.unverified.*.bak
+
+# Runtime update-jobs SQLite database and WAL/SHM sidecar files.
+data/update_jobs.sqlite3
+data/update_jobs.sqlite3-shm
+data/update_jobs.sqlite3-wal

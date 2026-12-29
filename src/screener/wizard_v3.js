@@ -25,6 +25,18 @@
   const PERIOD_TOL = { long: 3, swing: 2, short: 1.2 };  // 買區/容差%
 
   // ---- 小工具 ----
+  /**
+   * Escape HTML special characters using AppKernel.esc with a standalone fallback.
+   * @param {*} v Value to escape.
+   * @returns {string} HTML-escaped string.
+   */
+  function esc(v) {
+    if (typeof window !== 'undefined' && window.AppKernel && typeof window.AppKernel.esc === 'function') {
+      return window.AppKernel.esc(v);
+    }
+    if (v === null || v === undefined) return '';
+    return String(v).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  }
   const last = a => { for (let i = a.length - 1; i >= 0; i--) if (a[i] != null) return a[i]; return null; };
   const avg = a => a.length ? a.reduce((s, x) => s + (x || 0), 0) / a.length : 0;
   const tzoff = () => (typeof S !== 'undefined' && typeof S.tzOffset === 'number') ? S.tzOffset : 0;
@@ -261,11 +273,11 @@
         ${optBtn('risk', 'high', '🔥 積極', '容許追勢')}
       </div></div>
       <div class="wz-q"><div class="ql">4. 可投入資金（算建議股數，可留空）</div>
-        <div class="wz-row"><label>金額</label><input id="wz-cap" type="number" placeholder="例 300000" value="${wz.capital || ''}">${isTw() ? '<span style="color:#64748b">台股以「張」估</span>' : ''}</div>
+        <div class="wz-row"><label>金額</label><input id="wz-cap" type="number" placeholder="例 300000" value="${esc(wz.capital || '')}">${isTw() ? '<span style="color:#64748b">台股以「張」估</span>' : ''}</div>
       </div>
       ${wz.use === 'hold' ? `<div class="wz-q"><div class="ql">你的持倉（已持有才需填）</div>
-        <div class="wz-row"><label>進場價</label><input id="wz-entry" type="number" value="${wz.entry || ''}">
-        <label>股數</label><input id="wz-shares" type="number" value="${wz.shares || ''}"></div></div>` : ''}
+        <div class="wz-row"><label>進場價</label><input id="wz-entry" type="number" value="${esc(wz.entry || '')}">
+        <label>股數</label><input id="wz-shares" type="number" value="${esc(wz.shares || '')}"></div></div>` : ''}
       <div class="wz-q"><div class="wz-row">
         <label>停損方式</label>
         <span class="wz-toggle"><button data-tg="slMode" data-v="atr" class="${wz.slMode === 'atr' ? 'on' : ''}">ATR 自適應</button><button data-tg="slMode" data-v="fixed" class="${wz.slMode === 'fixed' ? 'on' : ''}">固定 %</button></span>
@@ -341,8 +353,8 @@
     const chk = (id, on) => `<input type="checkbox" id="${id}" ${on ? 'checked' : ''}>`;
     const sigList = s.sigs.map((sig, i) => {
       const sc = d.scanMap[sig.strategy];
-      const wr = sc && sc.winRate != null ? ` <span style="color:#64748b">(樣本內已平倉 ${sc.count} 筆，勝率 ${sc.winRate.toFixed(0)}%)</span>` : '';
-      return `<label>${chk('wz-sig-' + i, true)} ${SIG_LBL[sig.strategy] || sig.strategy}${sig.params.target ? ' @' + sig.params.target : ''}${wr}</label>`;
+      const wr = sc && sc.winRate != null ? ` <span style="color:#64748b">(樣本內已平倉 ${esc(sc.count)} 筆，勝率 ${esc(sc.winRate.toFixed(0))}%)</span>` : '';
+      return `<label>${chk('wz-sig-' + i, true)} ${esc(SIG_LBL[sig.strategy] || sig.strategy)}${sig.params.target ? ' @' + esc(sig.params.target) : ''}${wr}</label>`;
     }).join('');
     box.innerHTML = `
       <div class="wz-stat">
@@ -351,7 +363,7 @@
         <div><div class="l">支撐</div><div class="v" style="color:#22c55e">${s.buyLo}</div></div>
         <div><div class="l">壓力</div><div class="v" style="color:#ef4444">${s.target}</div></div>
       </div>
-      <div class="wz-concl">🧠 ${wz.conclusion || ''}</div>
+      <div class="wz-concl">🧠 ${esc(wz.conclusion || '').replace(/\r?\n/g, '<br>')}</div>
 
       <div class="wz-card"><h4>${chk('wz-ap-watch', true)} 觀察訊號（WATCH 後端 24h 偵測）</h4>${sigList}<p id="wz-backtest-contract"></p></div>
 
@@ -362,7 +374,7 @@
 
       ${wz.use === 'hold'
         ? `<div class="wz-card"><h4>${chk('wz-ap-pos', true)} 持倉設定（POS）</h4>
-            <label>進場 ${wz.entry || d.price.toFixed(2)}・股數 ${wz.shares || '—'}・停損 ${s.stopPrice}（-${s.slPct}%）・停利 ${s.target}</label></div>`
+            <label>進場 ${esc(wz.entry || d.price.toFixed(2))}・股數 ${esc(wz.shares || '—')}・停損 ${s.stopPrice}（-${s.slPct}%）・停利 ${s.target}</label></div>`
         : `<div class="wz-card"><h4>${chk('wz-ap-pos', true)} 買進計畫</h4>
             <label>買區 ${s.buyLo}~${s.buyHi}・停損 ${s.stopPrice}（-${s.slPct}%）・停利 ${s.target}</label>
             ${wz.capital > 0 ? `<label>建議股數：全額 ${s.fullShares.toLocaleString()}　|　風險控管 ${s.riskShares.toLocaleString()}（${isTw() ? '股' : '股'}）</label>` : ''}</div>`}
@@ -467,7 +479,7 @@
       done = await applyCore(wz.sym, wz.mkt, wz.diag, s, sel);
       if (typeof renderRpanel === 'function' && typeof S !== 'undefined' && S.tab === 'watch') { try { renderRpanel(); } catch {} }
     } catch (e) { msg.textContent = ''; var failBox = document.createElement('span'); failBox.style.color = '#f87171'; failBox.textContent = '套用部分失敗：' + e.message; msg.appendChild(failBox); return; }
-    msg.innerHTML = `<span style="color:#86efac">✅ 已套用：${done.join('、') || '（無）'}</span>`;
+    msg.innerHTML = `<span style="color:#86efac">✅ 已套用：${esc(done.join('、') || '（無）')}</span>`;
     setTimeout(close, 900);
   }
 
@@ -506,7 +518,7 @@
 
   // ---- 設定模板 ----
   function tplStore() { try { return JSON.parse(localStorage.getItem('wizard_templates') || '{}'); } catch { return {}; } }
-  function tplOptions() { return Object.keys(tplStore()).map(k => `<option value="${k}">${k}</option>`).join(''); }
+  function tplOptions() { return Object.keys(tplStore()).map(k => `<option value="${esc(k)}">${esc(k)}</option>`).join(''); }
   function saveTemplate() {
     syncInputs();
     const name = prompt('模板命名：', '我的設定'); if (!name) return;
@@ -539,7 +551,7 @@
     style();
     const old = document.getElementById('wz-toast'); if (old) old.remove();
     const t = document.createElement('div'); t.id = 'wz-toast';
-    t.innerHTML = `✨ 用精靈設定 <b>${sym}</b>？ <button id="wz-t-go">設定</button><button id="wz-t-skip">略過</button><button id="wz-t-never">不再提示</button>`;
+    t.innerHTML = `✨ 用精靈設定 <b>${esc(sym)}</b>？ <button id="wz-t-go">設定</button><button id="wz-t-skip">略過</button><button id="wz-t-never">不再提示</button>`;
     document.body.appendChild(t);
     t.querySelector('#wz-t-go').onclick = () => { t.remove(); open(sym); };
     t.querySelector('#wz-t-skip').onclick = () => t.remove();

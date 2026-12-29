@@ -2,16 +2,115 @@
   "project": "SamHuang68/AI_Stock",
   "schemaVersion": 1,
   "scope": "targeted",
-  "baseCommit": "7898732e347678a65e4edf119cfbd52a1e72d695",
+  "baseCommit": "f18f918daf55d70c01d03d37f0cf007b5fefa6ce",
   "documentation": [
     "docs/revision.md"
   ],
   "cases": [
     {
+      "id": "Wave1後端與閘道安全契約",
+      "kind": "unittest",
+      "timeoutSeconds": 240,
+      "reason": "驗證代號/rng/interval 白名單、keystats 編碼、閘道 reader 查詢參數與登出嚴格同源，及既有閘道/報價/例外棘輪回歸",
+      "targets": [
+        "tests.test_wave1_security",
+        "tests.test_private_web_gateway",
+        "tests.test_server_http_security",
+        "tests.test_quote_api",
+        "tests.test_server_handler_wiring",
+        "tests.test_no_new_silent_exceptions"
+      ],
+      "changes": [
+        "server/quote_api.py",
+        "server/server.py",
+        "server/private_web_gateway.py",
+        "tests/test_wave1_security.py"
+      ],
+      "inputs": [
+        "server/quote_api.py",
+        "server/server.py",
+        "server/private_web_gateway.py",
+        "tests/test_wave1_security.py",
+        "tests/test_private_web_gateway.py",
+        "tests/test_server_http_security.py",
+        "tests/test_quote_api.py",
+        "tests/test_server_handler_wiring.py",
+        "tests/test_no_new_silent_exceptions.py"
+      ]
+    },
+    {
+      "id": "Wave1前端與WaveDeck_XSS防護",
+      "kind": "node",
+      "timeoutSeconds": 120,
+      "reason": "驗證 AppKernel.esc 與 alert_push/wizard/position/wavedeck deck.js 跳脫防注入",
+      "targets": [
+        "tests/wave1_xss_selftest.js"
+      ],
+      "changes": [
+        "src/core/app_kernel_v5.js",
+        "src/alert/alert_push_v3.js",
+        "src/screener/wizard_v3.js",
+        "src/core/position_v2.js",
+        "wavedeck/web/js/deck.js",
+        "tests/wave1_xss_selftest.js"
+      ],
+      "inputs": [
+        "src/core/app_kernel_v5.js",
+        "src/alert/alert_push_v3.js",
+        "src/screener/wizard_v3.js",
+        "src/core/position_v2.js",
+        "wavedeck/web/js/deck.js",
+        "tests/wave1_xss_selftest.js"
+      ]
+    },
+    {
+      "id": "主殼與整合契約",
+      "kind": "node",
+      "timeoutSeconds": 120,
+      "reason": "確認 app_kernel_v5/position_v2/go.sh/server.py 改動未破壞既有主殼與啟動契約",
+      "targets": [
+        "tests/shell_v5_selftest.js"
+      ],
+      "changes": [
+        "src/core/app_kernel_v5.js",
+        "src/core/position_v2.js",
+        "scripts/go.sh",
+        "server/server.py"
+      ],
+      "inputs": [
+        "src/core/app_kernel_v5.js",
+        "src/core/position_v2.js",
+        "scripts/go.sh",
+        "server/server.py",
+        "tests/shell_v5_selftest.js"
+      ]
+    },
+    {
+      "id": "Wave1維運安全與儲存庫衛生",
+      "kind": "unittest",
+      "timeoutSeconds": 120,
+      "reason": "驗證 go.sh 安全契約、.gitignore 規則與 start_wavedeck.ps1 日誌輪替",
+      "targets": [
+        "tests.test_wave1_ops_hygiene"
+      ],
+      "changes": [
+        "scripts/go.sh",
+        ".gitignore",
+        "wavedeck/start_wavedeck.ps1",
+        "tests/test_wave1_ops_hygiene.py"
+      ],
+      "inputs": [
+        "scripts/go.sh",
+        ".gitignore",
+        "wavedeck/start_wavedeck.ps1",
+        "tests/test_wave1_ops_hygiene.py"
+      ]
+    },
+    {
       "id": "文件不含絕對使用者路徑",
       "kind": "unittest",
       "timeoutSeconds": 600,
-      "reason": "驗收 2026-12-28 前瞻留存並補記 #327 的合併與正式發布；由 test_dist_scrub 確認修訂紀錄不含絕對使用者路徑",
+      "reason": "修訂紀錄更新；由 test_dist_scrub 確認文件不含絕對使用者路徑",
       "targets": [
         "tests.test_dist_scrub"
       ],
@@ -20,6 +119,7 @@
       ],
       "inputs": [
         "docs/revision.md",
+        "tests/test_wave1_security.py",
         "tests/test_dist_scrub.py"
       ]
     }
