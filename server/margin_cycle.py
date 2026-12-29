@@ -37,8 +37,10 @@ from typing import Any, Dict, List, Optional, Tuple
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if __package__:
     from . import data_paths
+    from .exchange_source_dates import taipei_today
 else:
     import data_paths
+    from exchange_source_dates import taipei_today
 DATA = str(data_paths.data_root(code_root=ROOT))
 DB_PATH = os.path.join(DATA, 'margin_cycle.db')
 SYMBOL = '__TW_MARGIN_CYCLE__'
@@ -230,7 +232,7 @@ def upsert_ms(row: Dict[str, Any]) -> None:
 
 
 def refresh_today() -> Optional[Dict[str, Any]]:
-    today = date.today()
+    today = taipei_today()
     for i in range(0, 12):
         d = today - timedelta(days=i)
         if d.weekday() >= 5:
@@ -371,7 +373,7 @@ def _margin_ratio_points(years: int = 20) -> List[Dict[str, Any]]:
         return []
     if not bars:
         return []
-    cutoff = (date.today() - timedelta(days=int(years) * 365)).isoformat()
+    cutoff = (taipei_today() - timedelta(days=int(years) * 365)).isoformat()
     pts = []
     for ts, _o, _h, _l, cl, _v in bars:
         if cl is None:
@@ -396,7 +398,7 @@ def backfill(start: Optional[date] = None, end: Optional[date] = None,
              step_days: int = 7) -> int:
     """抽樣回補 MS 信用統計。"""
     start = start or date(2018, 1, 2)
-    end = end or date.today()
+    end = end or taipei_today()
     step = max(1, int(step_days))
     existing = {r['date'] for r in load_ms_rows()}
     days = []
@@ -432,7 +434,7 @@ def backfill(start: Optional[date] = None, end: Optional[date] = None,
 def start_background_backfill(years: int = 8, step_days: int = 14):
     if _backfill_state.get('running'):
         return False
-    start = date.today() - timedelta(days=int(years) * 365)
+    start = taipei_today() - timedelta(days=int(years) * 365)
 
     def _run():
         with _backfill_lock:
@@ -570,7 +572,7 @@ def get_chart(years: int = 20, force_refresh: bool = True) -> Dict[str, Any]:
     mm_pts = _margin_ratio_points(yrs)
     yoy_pts = _yoy_series(rows, 'margin_lots')
     # 裁切 years
-    cutoff = (date.today() - timedelta(days=yrs * 365)).isoformat()
+    cutoff = (taipei_today() - timedelta(days=yrs * 365)).isoformat()
     yoy_pts = [p for p in yoy_pts if p['date'] >= cutoff]
     ss_pts = [p for p in _ss_series(rows) if p['date'] >= cutoff]
     twii = _twii_points(yrs)
@@ -633,7 +635,7 @@ def fundamental_payload(sym: str = SYMBOL) -> Dict[str, Any]:
     """給 /fundamental 用的 payload。"""
     chart = get_chart(years=5, force_refresh=True)
     risk = chart.get('risk') or {}
-    today = date.today().strftime('%Y%m%d')
+    today = taipei_today().strftime('%Y%m%d')
     return {
         'symbol': sym,
         'code': SYMBOL,
@@ -667,7 +669,7 @@ if __name__ == '__main__':
     if args.today:
         print(refresh_today())
     if args.backfill:
-        start = date.today() - timedelta(days=args.years * 365)
+        start = taipei_today() - timedelta(days=args.years * 365)
         print('backfill', backfill(start=start, step_days=args.step))
     c = get_chart(years=10)
     print('ok', c['ok'], 'risk', (c.get('risk') or {}).get('summary'))

@@ -420,9 +420,29 @@ def _history_rows(rows: list[dict] | None, now: str) -> list[dict]:
     return result
 
 
+def _pending_observations(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    """只查仍缺現行協定成果的觀測列，避免每次寫入重掃並解析全部歷史 JSON。"""
+    horizons = tuple(PROTOCOL['horizons'])
+    placeholders = ','.join('?' for _ in horizons)
+    sql = (
+        'SELECT o.observation_id, o.record_json '
+        'FROM signal_research_observations AS o '
+        'LEFT JOIN signal_research_protocols AS p ON p.protocol_id = o.protocol_id '
+        "WHERE (p.config_json IS NULL OR json_extract(p.config_json, '$.version') = ?) "
+        'AND ('
+        '  SELECT COUNT(*) '
+        '  FROM signal_research_outcomes AS outc '
+        '  WHERE outc.observation_id = o.observation_id '
+        f'    AND outc.horizon_sessions IN ({placeholders})'
+        ') < ?'
+    )
+    return conn.execute(sql, (VERSION, *horizons, len(horizons))).fetchall()
+
+
 def write(conn: sqlite3.Connection, context: dict, pulse: dict, memory: dict | None,
           evaluated: dict, signals: list[dict], market_ref: dict, calendar: dict,
           now: str, market_history: list[dict] | None, rules_digest: str) -> dict:
+    """凍結當日首次觀測並僅針對尚缺成果的歷史列執行補算與寫入。"""
     initialize(conn)
     records = freeze(context, pulse, memory, evaluated, signals, market_ref, calendar, now, rules_digest=rules_digest)
     encode = lambda value: json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
@@ -433,7 +453,7 @@ def write(conn: sqlite3.Connection, context: dict, pulse: dict, memory: dict | N
                      (record['observationId'], record['protocolId'], record['signalId'], record['originSession'],
                       now, encode({key: value for key, value in record.items() if key != 'replay'}), encode(record)))
     sessions = _history_rows(market_history, now)
-    for identity, raw in conn.execute('SELECT observation_id,record_json FROM signal_research_observations').fetchall():
+    for identity, raw in _pending_observations(conn):
         record = json.loads(raw)
         # 舊協定不以新版解析器補出成果；既有成果原樣保留。
         if record['protocol'].get('version') != VERSION:

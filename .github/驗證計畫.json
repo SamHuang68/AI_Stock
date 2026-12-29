@@ -2,16 +2,157 @@
   "project": "SamHuang68/AI_Stock",
   "schemaVersion": 1,
   "scope": "targeted",
-  "baseCommit": "7898732e347678a65e4edf119cfbd52a1e72d695",
+  "baseCommit": "f18f918daf55d70c01d03d37f0cf007b5fefa6ce",
   "documentation": [
     "docs/revision.md"
   ],
   "cases": [
     {
+      "id": "Wave2後端拆池佇列與預警研究SQL效能",
+      "kind": "unittest",
+      "timeoutSeconds": 240,
+      "reason": "驗證報價/掃描拆池隔離、macro backfill 合併入列、預警研究驗證 SQL 過濾與既有接線/例外棘輪回歸",
+      "targets": [
+        "tests.test_wave2_backend_perf",
+        "tests.test_server_handler_wiring",
+        "tests.test_no_new_silent_exceptions",
+        "tests.test_預警研究驗證"
+      ],
+      "changes": [
+        "server/server.py",
+        "server/預警研究驗證.py",
+        "tests/test_wave2_backend_perf.py"
+      ],
+      "inputs": [
+        "server/server.py",
+        "server/預警研究驗證.py",
+        "tests/test_wave2_backend_perf.py",
+        "tests/test_server_handler_wiring.py",
+        "tests/test_no_new_silent_exceptions.py",
+        "tests/test_預警研究驗證.py"
+      ]
+    },
+    {
+      "id": "Wave2台北時區日期統一",
+      "kind": "unittest",
+      "timeoutSeconds": 180,
+      "reason": "驗證七個資料管線模組與 server.py 全面改用 taipei_today() 且跨 UTC 午夜行為一致",
+      "targets": [
+        "tests.test_wave2_taipei_today",
+        "tests.test_pulse_extras",
+        "tests.test_margin_cycle_state",
+        "tests.test_tw_index_charts_rows",
+        "tests.test_etf_delta_tracker",
+        "tests.test_etf_paths",
+        "tests.test_benchmark_research"
+      ],
+      "changes": [
+        "server/pulse_extras.py",
+        "server/margin_cycle.py",
+        "server/tw_index_charts.py",
+        "server/etf_delta_tracker.py",
+        "server/etf_paths.py",
+        "server/tdcc_holders.py",
+        "server/benchmark_research.py",
+        "tests/test_benchmark_research.py",
+        "tests/test_wave2_taipei_today.py"
+      ],
+      "inputs": [
+        "server/exchange_source_dates.py",
+        "server/pulse_extras.py",
+        "server/margin_cycle.py",
+        "server/tw_index_charts.py",
+        "server/etf_delta_tracker.py",
+        "server/etf_paths.py",
+        "server/tdcc_holders.py",
+        "server/benchmark_research.py",
+        "tests/test_benchmark_research.py",
+        "tests/test_wave2_taipei_today.py",
+        "tests/test_pulse_extras.py",
+        "tests/test_margin_cycle_state.py",
+        "tests/test_tw_index_charts_rows.py",
+        "tests/test_etf_delta_tracker.py",
+        "tests/test_etf_paths.py"
+      ]
+    },
+    {
+      "id": "Wave2建置腳本failfast與產物契約",
+      "kind": "unittest",
+      "timeoutSeconds": 120,
+      "reason": "驗證 build_v2 fail-fast、build_order 同步與 stock_terminal_v2.html 最新且無幽靈死碼",
+      "targets": [
+        "tests.test_wave2_build_contract",
+        "tests.test_bundle_fresh"
+      ],
+      "changes": [
+        "build_v2.py",
+        "build_order.py",
+        "stock_terminal.html",
+        "stock_terminal_v2.html",
+        "tests/test_wave2_build_contract.py"
+      ],
+      "inputs": [
+        "build_v2.py",
+        "build_order.py",
+        "stock_terminal.html",
+        "stock_terminal_v2.html",
+        "tests/test_wave2_build_contract.py",
+        "tests/test_bundle_fresh.py"
+      ]
+    },
+    {
+      "id": "主殼與建置整合契約",
+      "kind": "node",
+      "timeoutSeconds": 120,
+      "reason": "確認 build_v2/stock_terminal.html/server.py 改動未破壞主殼契約",
+      "targets": [
+        "tests/shell_v5_selftest.js"
+      ],
+      "changes": [
+        "build_v2.py",
+        "stock_terminal.html",
+        "server/server.py"
+      ],
+      "inputs": [
+        "build_v2.py",
+        "stock_terminal.html",
+        "server/server.py",
+        "tests/shell_v5_selftest.js"
+      ]
+    },
+    {
+      "id": "Wave2_WaveDeck模式隔離與ResourceWarning消除",
+      "kind": "unittest",
+      "timeoutSeconds": 180,
+      "reason": "驗證 WaveDeck paper/live 快照隔離、初始口數歸零、匯入不搶鎖與測試零 ResourceWarning",
+      "targets": [
+        "tests.test_wave2_wavedeck",
+        "tests.test_bridge_http",
+        "wavedeck.tests.test_smoke"
+      ],
+      "changes": [
+        "wavedeck/server/engine.py",
+        "wavedeck/server/state.py",
+        "wavedeck/server/server.py",
+        "wavedeck/tests/test_smoke.py",
+        "tests/test_bridge_http.py",
+        "tests/test_wave2_wavedeck.py"
+      ],
+      "inputs": [
+        "wavedeck/server/engine.py",
+        "wavedeck/server/state.py",
+        "wavedeck/server/server.py",
+        "wavedeck/server/paper_account.py",
+        "wavedeck/tests/test_smoke.py",
+        "tests/test_bridge_http.py",
+        "tests/test_wave2_wavedeck.py"
+      ]
+    },
+    {
       "id": "文件不含絕對使用者路徑",
       "kind": "unittest",
       "timeoutSeconds": 600,
-      "reason": "驗收 2026-12-28 前瞻留存並補記 #327 的合併與正式發布；由 test_dist_scrub 確認修訂紀錄不含絕對使用者路徑",
+      "reason": "修訂紀錄更新；由 test_dist_scrub 確認文件不含絕對使用者路徑",
       "targets": [
         "tests.test_dist_scrub"
       ],
