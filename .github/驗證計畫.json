@@ -132,17 +132,20 @@
       "id": "主殼整合契約",
       "kind": "node",
       "timeoutSeconds": 120,
-      "reason": "確認 app_kernel_v5/chart_registry_v3 改動未破壞既有主殼契約",
+      "reason": "確認 app_kernel_v5/chart_registry_v3/decision_guards 改動未破壞既有主殼契約",
       "targets": [
         "tests/shell_v5_selftest.js"
       ],
       "changes": [
         "src/core/app_kernel_v5.js",
-        "src/core/chart_registry_v3.js"
+        "src/core/chart_registry_v3.js",
+        "tests/shell_v5_selftest.js"
       ],
       "inputs": [
         "src/core/app_kernel_v5.js",
         "src/core/chart_registry_v3.js",
+        "server/decision_context.py",
+        "server/decision_guards.py",
         "tests/shell_v5_selftest.js"
       ]
     },
