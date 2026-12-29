@@ -38,6 +38,7 @@
         "server/server.py",
         "server/預警研究驗證.py",
         "tests/test_pulse_history.py",
+        "tests/sqlite_write_guard_baseline.json",
         "tests/test_server_startup_order.py",
         "tests/test_預警研究驗證.py"
       ],
