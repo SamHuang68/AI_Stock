@@ -344,53 +344,15 @@ MACRO_ECONOMY_KEYS = (
 )
 
 def _fetch_fred_csv(series_id, cosd, timeout=8, retries=1):
-    """FRED 免 key CSV：https://fred.stlouisfed.org/graph/fredgraph.csv?id=ID&cosd=YYYY-MM-DD
-       回 [{date, value}]；缺值以 '.' 表示，略過。
-       timeout/retries 可調：/pulse 路徑用短逾時，避免單源拖垮總覽刷新。
-       若 macro_track 已熔斷 FRED，直接跳過避免空等。"""
-    try:
-        import macro_track as _mt
-        if _mt.fred_circuit_open():
-            return []
-    except Exception:
-        pass
-    url = f'https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}&cosd={cosd}'
-    req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0', 'Accept': 'text/csv'})
-    text = None
-    last_err = None
-    attempts = max(1, int(retries or 1))
-    to = max(2.0, float(timeout or 8))
-    for attempt in range(attempts):
-        try:
-            with urllib.request.urlopen(req, timeout=to) as resp:
-                text = resp.read().decode('utf-8', 'replace')
-            break
-        except Exception as e:
-            last_err = e
-            if attempt + 1 < attempts:
-                time.sleep(0.35 * (attempt + 1))
-    if text is None:
-        # 通知 macro_track 熔斷，後續改走備援
-        try:
-            import macro_track as _mt
-            _mt._FRED_CIRCUIT_OPEN = True
-            _mt._FRED_CIRCUIT_REASON = f'{type(last_err).__name__}: {last_err}'
-        except Exception:
-            pass
-        raise last_err if last_err else RuntimeError('fred fetch failed')
-    pts = []
-    for ln in text.splitlines()[1:]:           # 跳過表頭
-        parts = ln.split(',')
-        if len(parts) < 2:
-            continue
-        d, v = parts[0].strip(), parts[1].strip()
-        if not d or v in ('.', ''):
-            continue
-        try:
-            pts.append({'date': d, 'value': float(v)})
-        except Exception:
-            pass
-    return pts
+    """委派至 macro_track.fetch_fred_series，統一 FRED CSV 抓取與熔斷管線。"""
+    import macro_track as _mt
+    return _mt.fetch_fred_series(
+        series_id,
+        cosd=cosd,
+        timeout=max(2.0, float(timeout or 8)),
+        retries=max(1, int(retries or 1)),
+        raise_on_error=True,
+    )
 
 
 def _macro_today():

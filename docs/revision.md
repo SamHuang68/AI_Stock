@@ -1,6 +1,6 @@
 ## 2026-12-29 大盤歷史改為每個交易日收盤後自動同步，預警研究等有起點價格才凍結，並補記 #328 的合併與清理
 
-- 基底：`f18f918daf55d70c01d03d37f0cf007b5fefa6ce`（origin/main，#328 的合併提交）；分支 `claude/warning-study-samples`。PR #329 開啟後，main 先後合併了 #330（Wave 1）與 #331（Wave 2），已把 `3b115ecd168ed88b898ef4677e5b9952c729db4e` 合併進本分支；重疊的檔案是 `server/server.py`、`server/預警研究驗證.py`、修訂紀錄與驗證計畫，兩邊修改都保留。程式動 `server/pulse_history.py`、`server/server.py`、`server/預警研究驗證.py`。**本節的程式變更尚未合併、尚未發布**：兩套安裝的程式都是 `7898732e…`。證據在 `AI-Workspace\docs\stock-terminal\warning-study-samples-20261229\`（不在 Git 內）。時間除另外標示外都是台北時間 2026-12-29。
+- 基底：`f18f918daf55d70c01d03d37f0cf007b5fefa6ce`（origin/main，#328 的合併提交）；分支 `claude/warning-study-samples`。PR #329 開啟後，main 先後合併了 #330（Wave 1）、#331（Wave 2）與 #332（Wave 3），已把 `b7e41d9a809549dff2bec8c020c0605eb1eade7d` 合併進本分支；重疊的檔案是 `server/server.py`、`server/預警研究驗證.py`、修訂紀錄與驗證計畫，兩邊修改都保留。程式動 `server/pulse_history.py`、`server/server.py`、`server/預警研究驗證.py`。**本節的程式變更尚未合併、尚未發布**：兩套安裝的程式都是 `7898732e…`。證據在 `AI-Workspace\docs\stock-terminal\warning-study-samples-20261229\`（不在 Git 內）。時間除另外標示外都是台北時間 2026-12-29。
 - 授權與範圍：Sam 指示「先查原因」，唯讀查清後再指示「四項一起修」。合併、發布與清理另需授權。
 - 現象：2026-12-28 晚間驗收那一節記錄的「預警研究記錄累積不到有效樣本」。追查後確認有四個各自獨立的原因，只修其中一個，成果仍會全部是 `unknown`；而且第一個原因不只影響影子研究，**更正 2026-12-28 晚間驗收那一節「只影響這份影子研究的樣本」的說法**。
 - 根因（兩套相同）：
@@ -30,7 +30,35 @@
 - 發現但沒有修：既有預警事件帳本（`signal_trials`）的成果判定不檢查收盤列是不是盤中暫存值；如果服務在盤中重新啟動，當天的盤中價可能被當成收盤並固定下來。這是讀程式得知，沒有查過是否真的發生。
 - #328 的合併：一個提交 `8990d777e7ceb0c0a272587b314eb6c372247455`，合併提交 `f18f918d…`，GitHub 記錄 2026-12-29 08:14:52 UTC（台北 16:14:52），以 merge commit 合併，內容樹（`ae26f83a5146bd2c2e1d2e45ec31c83d28cb412d`）與受測提交相同。合併前三項檢查與 main 的 push CI（run `52479757949`）都成功。Codex 審查因用量上限沒有執行，沒有獨立審查。只改文件，不需要發布。
 - 清理：確認 #328 已合併後，移除工作樹 `revision-release-327`，並刪除分支（本機與遠端）`claude/revision-release-327`。
-- 主工作樹：仍在 `c883ceef635489f9b5b6bd48c485a61427190448`，**沒有更新**，落後 main 二十二個合併（計入 #330、#331）；執行期修改原樣留著。
+- 主工作樹：仍在 `c883ceef635489f9b5b6bd48c485a61427190448`，**沒有更新**，落後 main 二十三個合併（計入 #330～#332）；執行期修改原樣留著。
+
+## 2026-12-29 Wave 3 架構解耦、HTTP 管線收斂與驗證防線深化
+
+- 基底：`3b115ecd168ed88b898ef4677e5b9952c729db4e`（`origin/main`，PR #331 Wave 2 的合併提交）；分支 `feat/wave3-arch-validation`（隔離工作樹 `worktrees/stock-terminal/wave3-arch-validation`，主工作區 `data/` 未動）。
+- 授權與範圍：依全端架構盤點報告之 Wave 3 清單，由 Sam 指示「蜂群啟動 wave3」推進，採四路檔案零重疊實作與局部驗證；本機 commit 完成後不自動推送、不發布、不執行完整掃描測試。
+- 修正內容：
+  - **`decision_context.py` 清理與解耦**（`server/decision_guards.py`、`server/decision_context.py`）：
+    - 抽出 13 個純防護／動作包絡／部位區間常數與函式至獨立模組 `server/decision_guards.py`，並於 `decision_context.py` 以完全相同物件識別 re-export，維持 100% 向後相容（`decision_context.py` 淨減 321 行）。
+    - 移除無人讀取且每次發布都深複製整份上下文的 `_recent` 與遺留重複 DB 管線（`_db_ready`、`_db_lock`、`_connect`），將相容層 `_init_db`／`_save_history` 改為直接委派 `decision_store`。
+    - 將 `update_options_structure` 納入 `_publish_lock` 序列化保護並深複製 `_latest_inputs`／`options_structure`，避免與並行 `publish_context` 競態遺失 TXO 更新。
+  - **HTTP 管線收斂與跨模組邊界清理**（`server/macro_track.py`、`server/server.py`、`server/pulse_orchestration.py`、`server/quote_api.py`、`server/pulse_extras.py`、`tests/silent_except_baseline.json`）：
+    - `macro_track.py` 升級 `_FRED_LOCK` 為 `RLock`，新增公開執行緒安全介面 `trip_fred_circuit()`、`fetch_fred_series()`、`refresh_status()` 與 `_REFRESH_STATE_LOCK`；移除 `server/server.py` 平行 `_fetch_fred_csv()` 實作及跨模組 `_FRED_CIRCUIT_OPEN` 私有寫入（同時使 `server/server.py` 靜默寬鬆例外由 68 降至 65，同步調降 `tests/silent_except_baseline.json`）。
+    - `pulse_orchestration.py` 移除熱路徑裸 `threading.Thread`，改以注入的 `pulse_side_pool` + `collect_named` 執行（測試無池時安全同步回退）。
+    - `pulse_extras.py` 與 `quote_api.py` 裸 `urlopen` 全面收斂至 `http_client`；`quote_api.jobs_snapshot()` 改呼 `macro_track.refresh_status()` 取代讀取 `_REFRESH_LOCK`。
+  - **驗證與發布防線深化**（`tools/codex/變更驗證.py`、`scripts/private_web_release.py`）：
+    - `變更驗證.py` 新增輕量 AST `import`/`runpy` 消費者檢核 `check_syntax_only_consumers()`，阻擋對已有測試消費者的 `server/`/`scripts/` 改動僅以 `kind: "syntax"` 過關；強化 `restore_ci_receipts()` 依分支與譜系過濾排序，避免無關 PR 失敗收據污染快取。
+    - `private_web_release.py` 新增 `_verify_cumulative_diff_coverage()`，跨多 PR 晉升（`old_commit..new_commit`）時檢核收據是否涵蓋累積差異，並維持既有單 PR 與非 Git 清單向下相容。
+  - **前端 `AppKernel.api` 優化與顯式註冊表基礎**（`src/core/app_kernel_v5.js`、`src/core/chart_registry_v3.js`）：
+    - `AppKernel.api` 追蹤 `inflight` 等待人數：單呼叫者（`waiters === 1`）免除不必要的 `JSON.parse(JSON.stringify(...))` 深複製，並行去重（`waiters > 1`）維持隔離複製。
+    - 於 `chart_registry_v3.js` 建立顯式、具決定性優先序的 `ChartRendererRegistry` 與 `RpanelTabRegistry`（保留既有全部 `ChartRegistry` 匯出與桌機 5+5／手機兩欄版面不變）。
+- 驗證結果：
+  - `decision_context` 與解耦：`test_wave3_decision_context`、`test_decision_context`、`test_key_levels_guard`、`test_history_wal`、`test_決策資料品質`、`test_決策持久提交`、`test_txf_session_quality` → **100/100 通過**。
+  - HTTP 與跨模組邊界：`test_wave3_http_boundaries`、`test_quote_api`、`test_pulse_extras`、`test_server_handler_wiring`、`test_macro_review_fixes`、`test_macro_api_contract`、`test_pulse_extraction` → **71/71 通過**；`test_no_new_silent_exceptions` → **2/2 通過**（基線降至 197）。
+  - 驗證與發布防線：`test_wave3_validation_defense`（8/8）、`test_private_web_release`（22/22）、`test_變更驗證`（11/11）→ **41/41 通過**。
+  - 前端：`node --check` 全部改動 JS 檔、`node tests/wave3_frontend_arch_selftest.js`（21/21）與 `node tests/shell_v5_selftest.js` → **通過**。
+  - 文件與計畫檢核：`test_dist_scrub`（12/12）與 `python tools/codex/變更驗證.py --check` → **通過**。
+- 限制與未驗證：依規則 0008 第 13 條未執行完整測試套件；未實際啟動本機 `18432`／正式站 `18434`／WaveDeck `18433` 服務或進行瀏覽器實機截圖；未執行外部發布與同步。
+- 發布狀態：`deploy=false`（待 PR CI 通過後合併，未發布）。
 
 ## 2026-12-29 Wave 2 核心穩定性、效能止血與建置／WaveDeck 隔離升級
 
@@ -56,7 +84,7 @@
   - WaveDeck 與零資源警告：`python -W error::ResourceWarning -m unittest tests.test_wave2_wavedeck tests.test_bridge_http`（7/7）與 `python -W error::ResourceWarning -m unittest discover -s wavedeck/tests -p test_smoke.py`（25/25）全數零警告通過。
   - 文件與計畫檢核：`python -m unittest tests.test_dist_scrub`（12/12）與 `python tools/codex/變更驗證.py --check` 通過。
 - 限制與未驗證：依規則 0008 第 13 條未執行完整測試套件；未實際啟動本機 `18432`／正式站 `18434`／WaveDeck `18433` 服務或進行瀏覽器實機截圖；未執行外部發布與同步。
-- 發布狀態：`deploy=false`（待 PR CI 通過後合併，未發布）。
+- 發布狀態：`deploy=false`（PR #331 已合併於 `3b115ecd`，未發布）。
 
 ## 2026-12-29 Wave 1 安全邊界、XSS 防護與維運衛生升級
 

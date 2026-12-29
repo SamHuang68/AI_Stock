@@ -693,7 +693,7 @@ def _save_seed_csv(name: str, pts: List[Dict[str, Any]]) -> Optional[str]:
 # ── FRED / Yahoo / NY Fed / H.15 / BLS adapters ───────────────
 # FRED 在部分網路（含台灣家用／雲端 egress）常連不上：一次失敗即熔斷整進程，
 # 改走 NY Fed / H.15 / BLS / Yahoo 備援，避免 8s×N 序列 Timeout 刷屏拖慢 mkt-bar。
-_FRED_LOCK = threading.Lock()
+_FRED_LOCK = threading.RLock()
 _FRED_CIRCUIT_OPEN = False
 _FRED_CIRCUIT_REASON = ''
 
@@ -709,6 +709,23 @@ def _fred_cooldown_sec() -> float:
         return 600.0
 
 
+def trip_fred_circuit(reason: str, series_id: Optional[str] = None) -> None:
+    """執行緒安全地開啟 FRED 熔斷並記錄原因。"""
+    global _FRED_CIRCUIT_OPEN, _FRED_CIRCUIT_REASON, _FRED_CIRCUIT_SEEN_AT
+    with _FRED_LOCK:
+        was_open = _FRED_CIRCUIT_OPEN
+        _FRED_CIRCUIT_OPEN = True
+        _FRED_CIRCUIT_REASON = str(reason or 'unknown')
+        if _FRED_CIRCUIT_SEEN_AT is None:
+            _FRED_CIRCUIT_SEEN_AT = time.monotonic()
+        if not was_open:
+            tag = f' after {series_id}' if series_id else ''
+            print(
+                f'[macro_track] FRED circuit OPEN{tag} '
+                f'({_FRED_CIRCUIT_REASON}) — skip FRED for this process; use seed/fallback'
+            )
+
+
 def fred_circuit_open() -> bool:
     """熔斷後冷卻一段時間（預設 10 分鐘）再半開、重試一次。
     FRED 是 us2y／spread10y2y 的唯一來源（備援已移除）；若熔斷整個程序存活期都不重試，
@@ -716,18 +733,19 @@ def fred_circuit_open() -> bool:
     global _FRED_CIRCUIT_OPEN, _FRED_CIRCUIT_SEEN_AT
     if os.environ.get('MACRO_SKIP_FRED', '').strip().lower() in ('1', 'true', 'yes'):
         return True
-    if not _FRED_CIRCUIT_OPEN:
-        _FRED_CIRCUIT_SEEN_AT = None
-        return False
-    now = time.monotonic()
-    if _FRED_CIRCUIT_SEEN_AT is None:     # 設旗標的地方有三處（含 server.py），在第一次被查到時起算
-        _FRED_CIRCUIT_SEEN_AT = now
+    with _FRED_LOCK:
+        if not _FRED_CIRCUIT_OPEN:
+            _FRED_CIRCUIT_SEEN_AT = None
+            return False
+        now = time.monotonic()
+        if _FRED_CIRCUIT_SEEN_AT is None:     # 首次被查到時起算冷卻時間
+            _FRED_CIRCUIT_SEEN_AT = now
+            return True
+        if now - _FRED_CIRCUIT_SEEN_AT >= _fred_cooldown_sec():
+            _FRED_CIRCUIT_OPEN = False
+            _FRED_CIRCUIT_SEEN_AT = None
+            return False
         return True
-    if now - _FRED_CIRCUIT_SEEN_AT >= _fred_cooldown_sec():
-        _FRED_CIRCUIT_OPEN = False
-        _FRED_CIRCUIT_SEEN_AT = None
-        return False
-    return True
 
 
 def _fred_timeout_sec() -> float:
@@ -738,42 +756,66 @@ def _fred_timeout_sec() -> float:
         return 3.0
 
 
-def _fred_points(series_id: str, years: int = 25) -> List[Dict[str, Any]]:
-    """FRED CSV；失敗回 []。熔斷後整進程不再打 FRED（備援／種子接手）。"""
-    global _FRED_CIRCUIT_OPEN, _FRED_CIRCUIT_REASON
+def fetch_fred_series(
+    series_id: str,
+    *,
+    cosd: Optional[str] = None,
+    years: int = 25,
+    timeout: Optional[float] = None,
+    retries: int = 1,
+    raise_on_error: bool = False,
+) -> List[Dict[str, Any]]:
+    """FRED 免 key CSV 統一抓取入口；回傳 [{date, value}]，失敗時觸發熔斷。"""
     if fred_circuit_open():
         return []
-    cosd = (_taipei_today() - timedelta(days=years * 366)).strftime('%Y-%m-%d')
+    if not cosd:
+        cosd = (_taipei_today() - timedelta(days=years * 366)).strftime('%Y-%m-%d')
     url = f'https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}&cosd={cosd}'
+    to = _fred_timeout_sec() if timeout is None else max(1.0, float(timeout))
+    attempts = max(1, int(retries or 1))
+    text: Optional[str] = None
+    last_err: Optional[BaseException] = None
     # 序列化：並發請求只允許一次實際連線；其餘在熔斷後立刻跳過
     with _FRED_LOCK:
         if fred_circuit_open():
             return []
         try:
-            req = urllib.request.Request(url, headers=UA_BROWSER)
-            with urllib.request.urlopen(req, timeout=_fred_timeout_sec()) as resp:
-                text = resp.read().decode('utf-8', 'replace')
-        except Exception as e:
-            _FRED_CIRCUIT_OPEN = True
-            _FRED_CIRCUIT_REASON = f'{type(e).__name__}: {e}'
-            print(
-                f'[macro_track] FRED circuit OPEN after {series_id} '
-                f'({_FRED_CIRCUIT_REASON}) — skip FRED for this process; use seed/fallback'
-            )
+            import http_client as _hc
+        except ImportError:
+            _hc = None
+        if _hc is not None:
+            try:
+                text = _hc.fetch_text(
+                    url,
+                    timeout=to,
+                    retries=max(0, attempts - 1),
+                    headers=UA_BROWSER,
+                )
+            except Exception as e:
+                last_err = e
+        else:
+            for attempt in range(attempts):
+                try:
+                    req = urllib.request.Request(url, headers=UA_BROWSER)
+                    with urllib.request.urlopen(req, timeout=to) as resp:
+                        text = resp.read().decode('utf-8', 'replace')
+                    break
+                except Exception as e:
+                    last_err = e
+                    if attempt + 1 < attempts:
+                        time.sleep(0.35 * (attempt + 1))
+        if text is None:
+            err = last_err if last_err is not None else RuntimeError('fred fetch failed')
+            trip_fred_circuit(f'{type(err).__name__}: {err}', series_id=series_id)
+            if raise_on_error:
+                raise err
             return []
     if not text or ('DATE' not in text[:80].upper() and 'observation' not in text[:80].lower()):
         # 非 CSV（挑戰頁／空）— 也視為 FRED 不可用，避免每序列重試
-        with _FRED_LOCK:
-            if not _FRED_CIRCUIT_OPEN:
-                _FRED_CIRCUIT_OPEN = True
-                snippet = (text[:120].replace('\n', ' ') if text else '(empty)')
-                _FRED_CIRCUIT_REASON = f'non-csv: {snippet}'
-                print(
-                    f'[macro_track] FRED circuit OPEN after {series_id} '
-                    f'({_FRED_CIRCUIT_REASON}) — skip FRED for this process; use seed/fallback'
-                )
+        snippet = (text[:120].replace('\n', ' ') if text else '(empty)')
+        trip_fred_circuit(f'non-csv: {snippet}', series_id=series_id)
         return []
-    pts = []
+    pts: List[Dict[str, Any]] = []
     for ln in text.splitlines()[1:]:
         parts = ln.split(',')
         if len(parts) < 2:
@@ -786,6 +828,17 @@ def _fred_points(series_id: str, years: int = 25) -> List[Dict[str, Any]]:
         except Exception:
             pass
     return pts
+
+
+def _fred_points(series_id: str, years: int = 25) -> List[Dict[str, Any]]:
+    """FRED CSV；失敗回 []。熔斷後整進程不再打 FRED（備援／種子接手）。"""
+    return fetch_fred_series(
+        series_id,
+        years=years,
+        timeout=_fred_timeout_sec(),
+        retries=1,
+        raise_on_error=False,
+    )
 
 
 def _yahoo_closes(symbol: str, years: int = 25, adj: bool = False,
@@ -1440,14 +1493,26 @@ def primary_points_for_yf(chart_id: str) -> Dict[str, Any]:
 
 _AUTODENSE_STARTED = False
 # ── 一鍵更新／背景回補狀態（須在 autodense 之前定義）────────
-_REFRESH_LOCK = {'running': False, 'last': None, 'note': ''}
+_REFRESH_STATE_LOCK = threading.Lock()
+_REFRESH_LOCK: Dict[str, Any] = {'running': False, 'last': None, 'note': ''}
+
+
+def refresh_status() -> Dict[str, Any]:
+    """回傳執行緒安全的融資比回補／刷新狀態快照。"""
+    with _REFRESH_STATE_LOCK:
+        return {
+            'running': bool(_REFRESH_LOCK.get('running')),
+            'note': _REFRESH_LOCK.get('note') or '',
+            'last': _REFRESH_LOCK.get('last'),
+        }
 
 
 def _maybe_autodense_margin_mix() -> None:
     """YoY 點數過少時，背景雙週回補約 10 年（只觸發一次／行程）。"""
     global _AUTODENSE_STARTED
-    if _AUTODENSE_STARTED or _REFRESH_LOCK.get('running'):
-        return
+    with _REFRESH_STATE_LOCK:
+        if _AUTODENSE_STARTED or _REFRESH_LOCK.get('running'):
+            return
     yoy_n = 0
     total = 0
     conn = _db()
@@ -1458,28 +1523,35 @@ def _maybe_autodense_margin_mix() -> None:
         conn.close()
     if yoy_n >= 80 and total >= 120:
         return
-    _AUTODENSE_STARTED = True
+    with _REFRESH_STATE_LOCK:
+        if _AUTODENSE_STARTED or _REFRESH_LOCK.get('running'):
+            return
+        _AUTODENSE_STARTED = True
     start = _taipei_today() - timedelta(days=10 * 365)
     step_days = 14
 
     def _run():
-        _REFRESH_LOCK['running'] = True
-        _REFRESH_LOCK['note'] = f'autodense-mix step={step_days}'
+        with _REFRESH_STATE_LOCK:
+            _REFRESH_LOCK['running'] = True
+            _REFRESH_LOCK['note'] = f'autodense-mix step={step_days}'
         try:
             n = backfill_margin_mix(start, step_days=step_days)
             _recompute_all_yoy()
             export_margin_mix_csv()
-            _REFRESH_LOCK['last'] = {
-                'ok': True, 'n': n, 'at': time.time(),
-                'step': step_days, 'years': 10, 'autodense': True,
-            }
+            with _REFRESH_STATE_LOCK:
+                _REFRESH_LOCK['last'] = {
+                    'ok': True, 'n': n, 'at': time.time(),
+                    'step': step_days, 'years': 10, 'autodense': True,
+                }
             print(f'[macro_track] autodense margin_mix done n={n}')
         except Exception as e:
-            _REFRESH_LOCK['last'] = {'ok': False, 'error': str(e), 'at': time.time()}
+            with _REFRESH_STATE_LOCK:
+                _REFRESH_LOCK['last'] = {'ok': False, 'error': str(e), 'at': time.time()}
             print('[macro_track] autodense failed:', e)
         finally:
-            _REFRESH_LOCK['running'] = False
-            _REFRESH_LOCK['note'] = ''
+            with _REFRESH_STATE_LOCK:
+                _REFRESH_LOCK['running'] = False
+                _REFRESH_LOCK['note'] = ''
 
     try:
         import job_queue as jq
@@ -1539,7 +1611,7 @@ def status_summary() -> Dict[str, Any]:
     """給 /datasources 與 UI 顯示用。"""
     out: Dict[str, Any] = {
         'charts': {},
-        'refresh': dict(_REFRESH_LOCK),
+        'refresh': refresh_status(),
         'densityPresets': [
             {'key': k, 'label': v['label'], 'step': v['step'], 'years': v['years']}
             for k, v in DENSITY_PRESETS.items()
@@ -1668,21 +1740,25 @@ def refresh_chart(chart_id: str, dense: bool = False, density: Optional[str] = N
                 })
 
                 def _run():
-                    _REFRESH_LOCK['running'] = True
-                    _REFRESH_LOCK['note'] = f"backfill-mix step={step_days}"
+                    with _REFRESH_STATE_LOCK:
+                        _REFRESH_LOCK['running'] = True
+                        _REFRESH_LOCK['note'] = f"backfill-mix step={step_days}"
                     try:
                         n = backfill_margin_mix(start, step_days=step_days)
                         _recompute_all_yoy()
                         export_margin_mix_csv()
-                        _REFRESH_LOCK['last'] = {
-                            'ok': True, 'n': n, 'at': time.time(),
-                            'step': step_days, 'years': yrs,
-                        }
+                        with _REFRESH_STATE_LOCK:
+                            _REFRESH_LOCK['last'] = {
+                                'ok': True, 'n': n, 'at': time.time(),
+                                'step': step_days, 'years': yrs,
+                            }
                     except Exception as e:
-                        _REFRESH_LOCK['last'] = {'ok': False, 'error': str(e), 'at': time.time()}
+                        with _REFRESH_STATE_LOCK:
+                            _REFRESH_LOCK['last'] = {'ok': False, 'error': str(e), 'at': time.time()}
                     finally:
-                        _REFRESH_LOCK['running'] = False
-                        _REFRESH_LOCK['note'] = ''
+                        with _REFRESH_STATE_LOCK:
+                            _REFRESH_LOCK['running'] = False
+                            _REFRESH_LOCK['note'] = ''
 
                 try:
                     import job_queue as jq

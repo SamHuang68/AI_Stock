@@ -2,7 +2,7 @@
   "project": "SamHuang68/AI_Stock",
   "schemaVersion": 1,
   "scope": "targeted",
-  "baseCommit": "3b115ecd168ed88b898ef4677e5b9952c729db4e",
+  "baseCommit": "b7e41d9a809549dff2bec8c020c0605eb1eade7d",
   "documentation": [
     "docs/revision.md",
     "docs/預警研究驗證.md"
@@ -69,6 +69,7 @@
         "server/datastore.py",
         "server/deadline.py",
         "server/decision_context.py",
+        "server/decision_guards.py",
         "server/decision_routes.py",
         "server/decision_store.py",
         "server/early_warning.py",

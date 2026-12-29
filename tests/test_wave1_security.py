@@ -118,7 +118,7 @@ class SymbolAndQueryValidationTests(unittest.TestCase):
                     qa.validate_interval(bad_iv)
 
     def test_quote_api_fetch_one_rejects_invalid_inputs_without_network(self) -> None:
-        with mock.patch.object(qa.urllib.request, 'urlopen') as mocked_open:
+        with mock.patch.object(qa.http_client, 'fetch_bytes') as mocked_fetch:
             sym, data, from_cache = qa.fetch_one('2330@example.com', rng='1d', interval='1d')
             self.assertIsNone(data)
             self.assertFalse(from_cache)
@@ -129,26 +129,16 @@ class SymbolAndQueryValidationTests(unittest.TestCase):
 
             _, data3, _ = qa.fetch_one('2330.TW', rng='1d', interval='bad_iv')
             self.assertIsNone(data3)
-            mocked_open.assert_not_called()
+            mocked_fetch.assert_not_called()
 
     def test_quote_api_fetch_one_url_encodes_symbol_in_yahoo_request(self) -> None:
         seen_urls: list[str] = []
 
-        class _FakeResp:
-            def __enter__(self):
-                return self
+        def _fake_fetch_bytes(url, headers=None, timeout=15, retries=0):
+            seen_urls.append(url)
+            return b'{"chart":{"result":[{"meta":{"symbol":"^TWII"}}]}}'
 
-            def __exit__(self, *args):
-                return False
-
-            def read(self) -> bytes:
-                return b'{"chart":{"result":[{"meta":{"symbol":"^TWII"}}]}}'
-
-        def _fake_urlopen(req, timeout=15):
-            seen_urls.append(req.full_url)
-            return _FakeResp()
-
-        with mock.patch.object(qa.urllib.request, 'urlopen', side_effect=_fake_urlopen):
+        with mock.patch.object(qa.http_client, 'fetch_bytes', side_effect=_fake_fetch_bytes):
             sym, data, _ = qa.fetch_one('^TWII', rng='5d', interval='1d', nocache=True)
         self.assertEqual(sym, '^TWII')
         self.assertIsNotNone(data)
