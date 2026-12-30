@@ -77,13 +77,14 @@ class PulseHistoryTests(unittest.TestCase):
         from unittest import mock
 
         ph = self.ph
+        inst_final = int(self.taipei('2026-10-07T20:30:00').timestamp())
         with closing(sqlite3.connect(ph.DB_PATH)) as connection, connection:
             connection.execute('INSERT INTO breadth_daily(d,up,down,flat,limit_up,limit_down,adv_ratio,net,source,updated_at) '
                                'VALUES(?,?,?,?,?,?,?,?,?,?)',
                                ('2026-10-06', 31, 19, 2, 3, 1, .62, 12, '種子廣度', 1))
             connection.execute('INSERT INTO inst_daily(d,foreign_net,trust_net,dealer_net,total_net,source,updated_at) '
                                'VALUES(?,?,?,?,?,?,?)',
-                               ('2026-10-07', 11, 22, 33, 66, '種子法人', 1))
+                               ('2026-10-07', 11, 22, 33, 66, '種子法人', inst_final))
         breadth_rows = {
             '20261007': {'d': '2026-10-07', 'up': 80, 'down': 20, 'flat': 4, 'limit_up': 8,
                          'limit_down': 2, 'adv_ratio': .8, 'net': 60, 'source': '合成廣度'},
@@ -266,7 +267,7 @@ class PulseHistoryTests(unittest.TestCase):
             if breadth:
                 conn.execute('INSERT INTO breadth_daily(d,up,down) VALUES(?,1,1)', (day,))
             if inst:
-                conn.execute('INSERT INTO inst_daily(d,total_net) VALUES(?,1)', (day,))
+                conn.execute('INSERT OR REPLACE INTO inst_daily(d,total_net,updated_at) VALUES(?,1,?)', (day, stamp))
 
     def test_index_rows_carry_source_and_only_final_capture_claims_close_time(self):
         self.store('2026-12-24', '2026-12-28T08:00:00')
@@ -314,6 +315,59 @@ class PulseHistoryTests(unittest.TestCase):
         self.assertFalse(self.tick('2026-12-28T15:00:00'))
         self.store('2026-12-29', '2026-12-29T14:45:00', breadth=True)
         self.assertTrue(self.tick('2026-12-29T15:00:00'))     # 法人尚未公布
+
+    def test_daily_sync_runs_again_after_institutional_figures_are_final(self):
+        # 證交所當晚會修訂法人數字：下午存到的只是初值，定稿時間後要再抓一次才算完成。
+        day = '2026-12-30'
+        self.store(day, '2026-12-30T15:12:00', breadth=True, inst=True)
+        self.assertFalse(self.tick('2026-12-30T15:20:00'))    # 定稿前不必每輪重抓
+        self.assertFalse(self.tick('2026-12-30T20:29:00'))
+        self.assertTrue(self.tick('2026-12-30T20:30:00'))
+        self.assertTrue(self.tick('2026-12-30T20:40:00'))     # 還沒抓到定稿就繼續重試
+        self.store(day, '2026-12-30T20:40:00', inst=True)
+        self.assertFalse(self.tick('2026-12-30T20:50:00'))
+
+    def test_sync_refetches_institutional_rows_captured_before_final(self):
+        from datetime import date
+        from unittest import mock
+        ph = self.ph
+        # 早於 40 天範圍的初值、已定稿列、前一交易日的初值；最後一列缺取得時間，不能當作定稿。
+        self.store('2026-08-21', '2026-08-21T19:29:00', inst=True)
+        self.store('2026-12-24', '2026-12-24T20:30:00', inst=True)
+        self.store('2026-12-28', '2026-12-28T15:12:00', inst=True)
+        self.store('2026-12-29', '2026-12-29T15:12:00', breadth=True, inst=True)
+        with ph.closing(ph._conn()) as conn, conn:
+            conn.execute("UPDATE inst_daily SET updated_at=NULL WHERE d='2026-12-28'")
+        official = {}
+
+        def fetch(day):
+            value = official.get(day)
+            return value and {'d': f'{day[:4]}-{day[4:6]}-{day[6:]}', 'foreign_net': value, 'trust_net': 0,
+                              'dealer_net': 0, 'total_net': value, 'source': '合成法人'}
+
+        def run():
+            with mock.patch.object(ph, '_taipei_today', return_value=date(2026, 12, 29)), \
+                    mock.patch.object(ph, 'fetch_index_series', return_value=([], '離線測試')), \
+                    mock.patch.object(ph, 'fetch_breadth_day', side_effect=AssertionError('漲跌家數不必重抓')), \
+                    mock.patch.object(ph, 'fetch_inst_day', side_effect=fetch) as inst, \
+                    mock.patch.object(ph.time, 'time', return_value=self.taipei('2026-12-29T20:31:00').timestamp()), \
+                    mock.patch.object(ph.time, 'sleep', return_value=None):
+                result = ph.sync()
+            self.assertTrue(result['ok'], result)
+            totals = {row['date']: row['total'] for row in ph.history('inst')['rows']}
+            return [call.args[0] for call in inst.call_args_list], result, totals
+
+        # 來源暫時不可用：保留原列，下次同步再試。
+        days, result, totals = run()
+        self.assertEqual(days, ['20260821', '20261228', '20261229'])
+        self.assertEqual((result['inst'], result['skipped']), (0, 0))
+        self.assertEqual(set(totals.values()), {1})
+        official.update({'20260821': 21, '20261228': 28, '20261229': 29})
+        days, result, totals = run()
+        self.assertEqual((days, result['inst']), (['20260821', '20261228', '20261229'], 3))
+        self.assertEqual(totals, {'2026-08-21': 21, '2026-12-24': 1, '2026-12-28': 28, '2026-12-29': 29})
+        days, result, _ = run()
+        self.assertEqual((days, result['skipped']), ([], 1))
 
     def test_daily_sync_failure_is_logged_and_retried(self):
         with self.assertLogs('pulse_history', level='WARNING') as logs:

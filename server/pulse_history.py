@@ -88,7 +88,9 @@ TZ_TPE = timezone(timedelta(hours=8))
 # 13:30 收盤，最後撮合與來源延遲後才視為定稿；在這之前取得的當天列仍是盤中暫存值。
 CLOSE_AT = (13, 30)
 CLOSE_FINAL_AT = (14, 30)
-# 每日同步時段：定稿後開始，法人資料較晚公布就每輪重試，21:00 停止。
+# 證交所當晚會修訂法人買賣超；在這之前取得的只是初值，之後要再抓一次。
+INST_FINAL_AT = (20, 30)
+# 每日同步時段：收盤定稿後開始，未完成就每輪重試，21:00 停止。
 DAILY_SYNC_FROM = (14, 40)
 DAILY_SYNC_UNTIL = (21, 0)
 DAILY_SYNC_POLL_SECONDS = 600
@@ -123,6 +125,10 @@ def fetch_index_series(symbol, rng='3mo'):
 
 def _at(day, hour_minute):
     return datetime.fromisoformat(day).replace(hour=hour_minute[0], minute=hour_minute[1], tzinfo=TZ_TPE)
+
+
+def _inst_final(day, updated_at):
+    return (updated_at or 0) >= _at(day, INST_FINAL_AT).timestamp()
 
 
 def _index_provenance(day, source, updated_at):
@@ -398,7 +404,10 @@ def sync(days: int = 40, force_full: bool = False) -> Dict[str, Any]:
         with closing(_read_conn()) as conn:
             max_b = None if force_full else _max_date(conn, 'breadth_daily')
             max_i = None if force_full else _max_date(conn, 'inst_daily')
-        starts = []
+            # 法人初值不論多舊都重抓；抓不到就保留原列，下次同步再試。
+            inst_days = {date.fromisoformat(d) for d, at in conn.execute('SELECT d,updated_at FROM inst_daily')
+                         if not _inst_final(d, at)}
+        pending = []
         for latest in (max_b, max_i):
             start = today - timedelta(days=days)
             if latest:
@@ -406,14 +415,14 @@ def sync(days: int = 40, force_full: bool = False) -> Dict[str, Any]:
                     start = max(start, date.fromisoformat(latest) + timedelta(days=1))
                 except ValueError:
                     pass
-            starts.append(start)
-        if min(starts) > today:
+            pending.append({start + timedelta(days=i) for i in range((today - start).days + 1)})
+        pending[1] |= inst_days
+        if not any(pending):
             result['skipped'] = 1
-        for kind, start, fetch in (('breadth', starts[0], fetch_breadth_day), ('inst', starts[1], fetch_inst_day)):
-            cursor = start
-            while cursor <= today:
-                if cursor.weekday() < 5:
-                    row = fetch(cursor.strftime('%Y%m%d'))
+        for kind, targets, fetch in (('breadth', pending[0], fetch_breadth_day), ('inst', pending[1], fetch_inst_day)):
+            for target in sorted(targets):
+                if target.weekday() < 5:
+                    row = fetch(target.strftime('%Y%m%d'))
                     if row:
                         with _lock, closing(_conn()) as conn, conn:
                             if kind == 'breadth':
@@ -428,7 +437,6 @@ def sync(days: int = 40, force_full: bool = False) -> Dict[str, Any]:
                                               row['total_net'], row['source'], int(time.time())))
                         result[kind] += 1
                     time.sleep(0.25)
-                cursor += timedelta(days=1)
         with _lock, closing(_conn()) as conn, conn:
             _set_meta(conn, 'breadth', _max_date(conn, 'breadth_daily'),
                       '同步完成' if result['breadth'] or max_b else '部分資料可用',
@@ -567,15 +575,16 @@ def start_background_sync(days: int = 40, force_full: bool = False):
     return True
 
 
-def _day_complete(day):
-    """當日兩個指數都在定稿後取得，而且漲跌家數與法人都已入庫。"""
+def _day_complete(day, current):
+    """當日兩個指數都在定稿後取得，漲跌家數與法人都已入庫；法人定稿時間過後，還要是定稿後取得的。"""
     with closing(_read_conn()) as conn:
         symbols = conn.execute(
             'SELECT COUNT(DISTINCT symbol) FROM index_daily WHERE d=? AND updated_at>=?',
             (day, int(_at(day, CLOSE_FINAL_AT).timestamp()))).fetchone()[0]
-        return symbols >= 2 and all(
-            conn.execute(f'SELECT 1 FROM {table} WHERE d=?', (day,)).fetchone()
-            for table in ('breadth_daily', 'inst_daily'))
+        breadth = conn.execute('SELECT 1 FROM breadth_daily WHERE d=?', (day,)).fetchone()
+        inst = conn.execute('SELECT updated_at FROM inst_daily WHERE d=?', (day,)).fetchone()
+        return bool(symbols >= 2 and breadth and inst
+                    and (current < _at(day, INST_FINAL_AT) or _inst_final(day, inst[0])))
 
 
 def daily_sync_tick(current):
@@ -587,7 +596,7 @@ def daily_sync_tick(current):
     if session(day)['status'] != 'scheduled':
         return False
     init_db()
-    if _day_complete(day):
+    if _day_complete(day, current):
         return False
     result = sync()
     if not result.get('ok'):
